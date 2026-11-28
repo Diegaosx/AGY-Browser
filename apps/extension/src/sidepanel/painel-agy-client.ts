@@ -21,7 +21,7 @@ interface ChatMessage {
 
 export function normalizeBaseUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim().replace(/\/+$/, '');
-  if (!trimmed) return 'https://ctrl.hubagy.com';
+  if (!trimmed) return 'https://app.hubagy.com';
   return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
 }
 
@@ -95,6 +95,55 @@ function compactObservation(result: unknown): string {
   return str.slice(0, 12000);
 }
 
+async function readSseCompletion(response: Response): Promise<string> {
+  if (!response.body) {
+    return '';
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let fullText = '';
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() ?? '';
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith(':')) continue;
+      if (!line.startsWith('data:')) continue;
+
+      const dataStr = line.slice(5).trim();
+      if (!dataStr || dataStr === '[DONE]') continue;
+
+      try {
+        const chunk = JSON.parse(dataStr) as {
+          choices?: Array<{ delta?: { content?: string }; message?: { content?: string } }>;
+          error?: { message?: string };
+        };
+        if (chunk.error?.message) {
+          throw new Error(chunk.error.message);
+        }
+        const delta = chunk.choices?.[0]?.delta?.content ?? chunk.choices?.[0]?.message?.content ?? '';
+        if (delta) {
+          fullText += delta;
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message && !err.message.includes('JSON')) {
+          throw err;
+        }
+      }
+    }
+  }
+
+  return fullText;
+}
+
 async function callPainelChat(
   config: PainelAgyConfig,
   messages: ChatMessage[],
@@ -111,12 +160,13 @@ async function callPainelChat(
     signal,
     headers: {
       'Content-Type': 'application/json',
+      Accept: 'text/event-stream, application/json',
       'x-api-key': token,
       Authorization: `Bearer ${token}`
     },
     body: JSON.stringify({
       model: config.selectedModel || 'gemini-3.8-flash',
-      stream: false,
+      stream: true,
       messages
     })
   });
@@ -124,6 +174,11 @@ async function callPainelChat(
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
     throw new Error(`Erro Painel AGY (${response.status}): ${errText.slice(0, 300)}`);
+  }
+
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/event-stream')) {
+    return await readSseCompletion(response);
   }
 
   const payload = (await response.json()) as {

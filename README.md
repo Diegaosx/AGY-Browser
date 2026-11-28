@@ -22,7 +22,7 @@ npm test
 1. Abra `chrome://extensions` e ative o **Modo do desenvolvedor**.
 2. Clique em **Carregar sem compactacao** e selecione a pasta `apps/extension/dist`.
 3. Clique no icone do **AGY Browser** na barra do Chrome para abrir o **Side Panel**.
-4. Na aba **Painel AGY**, informe a URL do painel, cole o token de API do usuario (`agy_ide_...` ou `mcp_...`) e clique em **Testar e Carregar Modelos** e depois **Salvar Credenciais**.
+4. Na aba **Painel AGY**, mantenha a URL publica padrao (`https://app.hubagy.com`), cole sua chave gerada na aba **SDK & Gateway de Inferencia para IDEs** (`agy_ide_live_...` ou `mcp_live_...`), clique em **Testar e Carregar Modelos** e depois **Salvar Credenciais**.
 
 ## Como Conectar Clientes MCP Externos (Opcional - Modo Hibrido)
 
