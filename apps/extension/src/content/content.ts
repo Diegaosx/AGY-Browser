@@ -33,12 +33,18 @@ let nextRefCounter = 1;
 const INDICATOR_ID = 'agy-browser-active-indicator';
 
 function isVisible(el: HTMLElement): boolean {
+  if (el.getAttribute('aria-hidden') === 'true') return false;
   const style = window.getComputedStyle(el);
-  if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
+  if (
+    style.display === 'none' ||
+    style.visibility === 'hidden' ||
+    Number(style.opacity) === 0 ||
+    style.fontSize === '0px'
+  ) {
     return false;
   }
   const rect = el.getBoundingClientRect();
-  return rect.width > 0 && rect.height > 0;
+  return rect.width > 1 && rect.height > 1;
 }
 
 function getOrAssignRefId(el: HTMLElement): string {
@@ -244,6 +250,47 @@ function getElementCenter(refId: string) {
   };
 }
 
+function inspectElementContext(refId?: string, x?: number, y?: number) {
+  let target: HTMLElement | null = null;
+  if (refId) {
+    target = findElementByRef(refId);
+  } else if (typeof x === 'number' && typeof y === 'number') {
+    const raw = document.elementFromPoint(x, y) as HTMLElement | null;
+    target =
+      (raw?.closest('button, a, input, select, textarea, [role="button"], [role="menuitem"]') as HTMLElement | null) ||
+      raw;
+  } else if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+    target = document.activeElement;
+  }
+
+  if (!target) {
+    return {
+      pageUrl: location.href,
+      pageTitle: document.title
+    };
+  }
+
+  const dialogOrForm = target.closest('[role="alertdialog"], [role="dialog"], form') as HTMLElement | null;
+  const containerText = dialogOrForm
+    ? (dialogOrForm.innerText || dialogOrForm.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 600)
+    : undefined;
+
+  return {
+    tag: target.tagName.toLowerCase(),
+    type: target instanceof HTMLInputElement ? target.type : undefined,
+    role: target.getAttribute('role') || undefined,
+    text: (target.innerText || target.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+    ariaLabel: resolveLabel(target),
+    title: target.getAttribute('title') || undefined,
+    name: target.getAttribute('name') || undefined,
+    id: target.id || undefined,
+    autocomplete: target.getAttribute('autocomplete') || undefined,
+    containerText,
+    pageUrl: location.href,
+    pageTitle: document.title
+  };
+}
+
 function showIndicator(label: string) {
   requestAnimationFrame(() => {
     let badge = document.getElementById(INDICATOR_ID);
@@ -306,6 +353,16 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         sendResponse({
           ok: true,
           data: getElementCenter(String(message.refId))
+        });
+        return false;
+      case 'INSPECT_ELEMENT':
+        sendResponse({
+          ok: true,
+          data: inspectElementContext(
+            typeof message.refId === 'string' ? message.refId : undefined,
+            typeof message.x === 'number' ? message.x : undefined,
+            typeof message.y === 'number' ? message.y : undefined
+          )
         });
         return false;
       case 'SHOW_INDICATOR':

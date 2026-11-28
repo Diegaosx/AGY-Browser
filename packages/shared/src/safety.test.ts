@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  evaluateElementActionSafety,
+  isHardBlockedHost,
+  validateSafeWebUrl
+} from './safety.js';
+import { evaluateToolPermission } from './policy.js';
+
+test('isHardBlockedHost blocks banks, fintechs, payment gateways, and crypto', () => {
+  assert.equal(isHardBlockedHost('www.itau.com.br'), true);
+  assert.equal(isHardBlockedHost('app.nubank.com.br'), true);
+  assert.equal(isHardBlockedHost('internetbanking.caixa.gov.br'), true);
+  assert.equal(isHardBlockedHost('www.paypal.com'), true);
+  assert.equal(isHardBlockedHost('www.binance.com'), true);
+  assert.equal(isHardBlockedHost('www.google.com'), false);
+  assert.equal(isHardBlockedHost('github.com'), false);
+});
+
+test('hard-blocked bank domain cannot be bypassed even in autonomous mode with allow rule', () => {
+  const res = evaluateToolPermission('read_page', 'https://www.itau.com.br/contas', {
+    mode: 'autonomous',
+    rules: [{ pattern: '*.itau.com.br', action: 'allow' }]
+  });
+  assert.equal(res.decision, 'block');
+  assert.equal(res.hardBlocked, true);
+});
+
+test('validateSafeWebUrl rejects javascript:, data:, and file: URLs', () => {
+  assert.equal(validateSafeWebUrl('javascript:alert(1)').allowed, false);
+  assert.equal(validateSafeWebUrl('data:text/html,<script>alert(1)</script>').allowed, false);
+  assert.equal(validateSafeWebUrl('file:///etc/passwd').allowed, false);
+  assert.equal(validateSafeWebUrl('https://example.com').allowed, true);
+});
+
+test('evaluateElementActionSafety blocks repository deletion, email purge, and financial actions', () => {
+  assert.equal(
+    evaluateElementActionSafety('click', { text: 'Delete this repository' }).allowed,
+    false
+  );
+  assert.equal(
+    evaluateElementActionSafety('click', { text: 'Excluir permanentemente' }).allowed,
+    false
+  );
+  assert.equal(
+    evaluateElementActionSafety('click', { text: 'Esvaziar lixeira' }).allowed,
+    false
+  );
+  assert.equal(
+    evaluateElementActionSafety('click', {
+      text: 'Confirmar',
+      containerText: 'Tem certeza que deseja excluir o repositorio AGY-Browser?'
+    }).allowed,
+    false
+  );
+  assert.equal(
+    evaluateElementActionSafety('click', { text: 'Confirmar PIX' }).allowed,
+    false
+  );
+  assert.equal(
+    evaluateElementActionSafety('click', { text: 'Pesquisar hoteis' }).allowed,
+    true
+  );
+});
+
+test('evaluateElementActionSafety blocks password and card fields on form_input', () => {
+  assert.equal(
+    evaluateElementActionSafety('form_input', { type: 'password', name: 'pwd' }).allowed,
+    false
+  );
+  assert.equal(
+    evaluateElementActionSafety('form_input', { type: 'text', name: 'cc-csc', ariaLabel: 'CVV' }).allowed,
+    false
+  );
+  assert.equal(
+    evaluateElementActionSafety('form_input', { type: 'text', name: 'destination', ariaLabel: 'Destino' }).allowed,
+    true
+  );
+});

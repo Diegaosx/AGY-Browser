@@ -16,13 +16,30 @@ export class ExtensionWsBridge {
   constructor(
     private readonly port: number,
     private readonly expectedToken: string
-  ) {}
+  ) {
+    if (!expectedToken || !expectedToken.trim()) {
+      throw new Error('Token de pareamento obrigatorio para iniciar o servidor WebSocket local.');
+    }
+  }
 
   async start(): Promise<void> {
     if (this.wss) return;
 
     await new Promise<void>((resolve, reject) => {
-      const server = new WebSocketServer({ host: '127.0.0.1', port: this.port });
+      const server = new WebSocketServer({
+        host: '127.0.0.1',
+        port: this.port,
+        maxPayload: 8 * 1024 * 1024,
+        verifyClient: (info, done) => {
+          const origin = (info.origin || '').toLowerCase();
+          // Bloqueia CSWSH: sites http/https nao podem conectar na ponte local; apenas extensoes ou clientes locais.
+          if (origin.startsWith('http://') || origin.startsWith('https://')) {
+            done(false, 403, 'Forbidden Origin');
+            return;
+          }
+          done(true);
+        }
+      });
 
       server.once('listening', () => {
         this.wss = server;
@@ -34,7 +51,13 @@ export class ExtensionWsBridge {
       });
 
       server.on('connection', (socket) => {
-        let authenticated = !this.expectedToken;
+        let authenticated = false;
+
+        const handshakeTimeout = setTimeout(() => {
+          if (!authenticated) {
+            socket.close(4001, 'Handshake timeout');
+          }
+        }, 5000);
 
         socket.on('message', (raw) => {
           let msg: (RpcRequest & Partial<RpcResponse>) | null = null;
@@ -47,11 +70,11 @@ export class ExtensionWsBridge {
           if (msg.type === 'handshake') {
             const incoming = String(msg.token || '');
             const valid =
-              !this.expectedToken ||
-              (incoming.length === this.expectedToken.length &&
-                crypto.timingSafeEqual(Buffer.from(incoming), Buffer.from(this.expectedToken)));
+              incoming.length === this.expectedToken.length &&
+              crypto.timingSafeEqual(Buffer.from(incoming), Buffer.from(this.expectedToken));
 
             if (!valid) {
+              clearTimeout(handshakeTimeout);
               socket.send(
                 JSON.stringify({
                   id: msg.id,
@@ -65,6 +88,7 @@ export class ExtensionWsBridge {
             }
 
             authenticated = true;
+            clearTimeout(handshakeTimeout);
             this.activeSocket = socket;
             socket.send(JSON.stringify({ id: msg.id, type: 'handshake', ok: true }));
             return;
@@ -89,6 +113,7 @@ export class ExtensionWsBridge {
         });
 
         socket.on('close', () => {
+          clearTimeout(handshakeTimeout);
           if (this.activeSocket === socket) {
             this.activeSocket = null;
           }

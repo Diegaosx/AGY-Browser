@@ -1,9 +1,13 @@
 import {
   PROTECTED_PROTOCOLS,
+  evaluateElementActionSafety,
   evaluateToolPermission,
+  isHardBlockedHost,
   matchDomainPattern,
   parseUrlTarget,
+  validateSafeWebUrl,
   type AuditEntry,
+  type ElementActionContext,
   type PendingApproval
 } from '@agy-browser/shared';
 import { captureTabScreenshot, runComputerAction, type ComputerActionParams } from './cdp-manager.js';
@@ -141,12 +145,27 @@ async function requestApproval(approval: PendingApproval): Promise<ApprovalDecis
   });
 }
 
+const MAX_CALLS_PER_MINUTE = 30;
+const recentCallTimestamps: number[] = [];
+
+function checkRateLimit(): void {
+  const now = Date.now();
+  while (recentCallTimestamps.length > 0 && now - recentCallTimestamps[0] > 60000) {
+    recentCallTimestamps.shift();
+  }
+  if (recentCallTimestamps.length >= MAX_CALLS_PER_MINUTE) {
+    throw new Error('Limite de seguranca atingido (30 acoes por minuto). Aguarde alguns segundos.');
+  }
+  recentCallTimestamps.push(now);
+}
+
 export async function executeTool(
   toolName: string,
   rawArgs: Record<string, unknown> = {},
   source: 'sidepanel' | 'mcp' = 'sidepanel'
 ): Promise<unknown> {
   const startedAt = Date.now();
+  checkRateLimit();
   const settings = await getSettings();
 
   let targetUrl = typeof rawArgs.url === 'string' ? rawArgs.url : undefined;
@@ -179,6 +198,36 @@ export async function executeTool(
   if (evaluation.decision === 'block') {
     await recordAudit('blocked', evaluation.reason);
     throw new Error(evaluation.reason);
+  }
+
+  // Inspecao deterministica pre-acao para bloquear exclusoes irreversiveis, acoes financeiras e campos sensiveis.
+  if (targetTab?.id !== undefined && (toolName === 'computer' || toolName === 'form_input')) {
+    const actionName = String(rawArgs.action || '');
+    const keyName = String(rawArgs.key || '');
+    const needsInspect =
+      toolName === 'form_input' ||
+      actionName === 'click' ||
+      actionName === 'double_click' ||
+      actionName === 'right_click' ||
+      (actionName === 'press_key' && (keyName === 'Enter' || keyName === 'Space' || keyName === ' '));
+
+    if (needsInspect) {
+      const ctx = await sendToTab<ElementActionContext>(targetTab.id, {
+        type: 'INSPECT_ELEMENT',
+        refId: typeof rawArgs.refId === 'string' ? rawArgs.refId.trim() : undefined,
+        x: typeof rawArgs.x === 'number' ? rawArgs.x : undefined,
+        y: typeof rawArgs.y === 'number' ? rawArgs.y : undefined
+      });
+      const safety = evaluateElementActionSafety(
+        toolName === 'form_input' ? 'form_input' : 'click',
+        ctx
+      );
+      if (!safety.allowed) {
+        const reason = safety.reason || 'Acao bloqueada pela politica de seguranca.';
+        await recordAudit('blocked', reason);
+        throw new Error(reason);
+      }
+    }
   }
 
   let approvalStatus: AuditEntry['status'] = 'allowed';
@@ -228,6 +277,7 @@ export async function executeTool(
         const isRestrictedTab = (url?: string): boolean => {
           const { protocol, hostname } = parseUrlTarget(url);
           if (protocol && PROTECTED_PROTOCOLS.includes(protocol)) return true;
+          if (hostname && isHardBlockedHost(hostname)) return true;
           return settings.policy.rules.some(
             (r) => r.action === 'block' && matchDomainPattern(hostname, r.pattern)
           );
@@ -254,7 +304,15 @@ export async function executeTool(
       }
 
       case 'tabs_create': {
-        const url = typeof rawArgs.url === 'string' && rawArgs.url.trim() ? rawArgs.url.trim() : 'about:blank';
+        const rawUrl = typeof rawArgs.url === 'string' && rawArgs.url.trim() ? rawArgs.url.trim() : 'about:blank';
+        if (rawUrl !== 'about:blank') {
+          const check = validateSafeWebUrl(rawUrl);
+          if (!check.allowed) throw new Error(check.reason || 'URL bloqueada.');
+        }
+        const url =
+          rawUrl === 'about:blank' || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawUrl)
+            ? rawUrl
+            : `https://${rawUrl}`;
         const active = rawArgs.active !== false;
         const tab = await chrome.tabs.create({ url, active });
         if (tab.id !== undefined && rawArgs.group !== false) {
@@ -264,6 +322,11 @@ export async function executeTool(
           await waitForTabLoad(tab.id);
         }
         const refreshed = tab.id !== undefined ? await chrome.tabs.get(tab.id) : tab;
+        const finalHost = parseUrlTarget(refreshed.url).hostname;
+        if (finalHost && isHardBlockedHost(finalHost)) {
+          if (refreshed.id !== undefined) await chrome.tabs.remove(refreshed.id).catch(() => {});
+          throw new Error(`Redirecionamento para dominio financeiro bloqueado: "${finalHost}".`);
+        }
         result = { id: refreshed.id, url: refreshed.url, title: refreshed.title };
         break;
       }
@@ -289,13 +352,19 @@ export async function executeTool(
           await chrome.tabs.reload(tab.id);
         } else {
           const rawUrl = String(rawArgs.url || '').trim();
-          if (!rawUrl) throw new Error('Parametro "url" obrigatorio para navigate.');
+          const check = validateSafeWebUrl(rawUrl);
+          if (!check.allowed) throw new Error(check.reason || 'URL bloqueada.');
           const normalized = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
           await chrome.tabs.update(tab.id, { url: normalized });
         }
 
         await waitForTabLoad(tab.id);
         const updated = await chrome.tabs.get(tab.id);
+        const finalHost = parseUrlTarget(updated.url).hostname;
+        if (finalHost && isHardBlockedHost(finalHost)) {
+          await chrome.tabs.goBack(tab.id).catch(() => {});
+          throw new Error(`Navegacao bloqueada: destino "${finalHost}" e um dominio financeiro protegido.`);
+        }
         result = { id: updated.id, url: updated.url, title: updated.title };
         break;
       }

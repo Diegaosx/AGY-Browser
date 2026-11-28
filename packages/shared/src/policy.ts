@@ -1,3 +1,8 @@
+import {
+  ALLOWED_WEB_PROTOCOLS,
+  isHardBlockedHost,
+  validateSafeWebUrl
+} from './safety.js';
 import { TOOL_RISK_MAP, type ToolRiskLevel } from './tools.js';
 
 export type AutonomyMode = 'readonly' | 'assisted' | 'autonomous';
@@ -19,6 +24,7 @@ export interface PolicyEvaluation {
   reason: string;
   hostname: string;
   risk: ToolRiskLevel;
+  hardBlocked?: boolean;
 }
 
 export const PROTECTED_PROTOCOLS = [
@@ -28,7 +34,11 @@ export const PROTECTED_PROTOCOLS = [
   'brave:',
   'about:',
   'devtools:',
-  'view-source:'
+  'view-source:',
+  'javascript:',
+  'data:',
+  'vbscript:',
+  'file:'
 ];
 
 export const DEFAULT_SECURITY_POLICY: SecurityPolicyConfig = {
@@ -84,26 +94,42 @@ export function evaluateToolPermission(
   const risk: ToolRiskLevel = TOOL_RISK_MAP[toolName] ?? 'interact';
   const { protocol, hostname } = parseUrlTarget(targetUrl);
 
-  // Nunca permite automacao em paginas internas do navegador.
-  if (protocol && PROTECTED_PROTOCOLS.includes(protocol)) {
-    if (toolName === 'tabs_context' || toolName === 'tabs_create') {
-      // tabs_create para uma URL interna ainda deve ser bloqueado.
-      if (toolName === 'tabs_create') {
-        return {
-          decision: 'block',
-          reason: `Protocolo protegido (${protocol}) bloqueado por seguranca.`,
-          hostname,
-          risk
-        };
-      }
-    } else {
+  // Validacao estrita de URL para ferramentas de navegacao.
+  if ((toolName === 'navigate' || toolName === 'tabs_create') && targetUrl && targetUrl !== 'about:blank') {
+    const urlCheck = validateSafeWebUrl(targetUrl);
+    if (!urlCheck.allowed) {
       return {
         decision: 'block',
-        reason: `Paginas internas (${protocol}) nao podem ser lidas ou controladas.`,
+        reason: urlCheck.reason || 'URL bloqueada pela politica de seguranca.',
         hostname,
-        risk
+        risk,
+        hardBlocked: true
       };
     }
+  }
+
+  // Nunca permite automacao em protocolos internos/perigosos.
+  if (protocol && (!ALLOWED_WEB_PROTOCOLS.includes(protocol as 'http:' | 'https:') || PROTECTED_PROTOCOLS.includes(protocol))) {
+    if (toolName !== 'tabs_context' && !(toolName === 'tabs_create' && targetUrl === 'about:blank')) {
+      return {
+        decision: 'block',
+        reason: `Protocolo protegido (${protocol}) bloqueado por seguranca.`,
+        hostname,
+        risk,
+        hardBlocked: true
+      };
+    }
+  }
+
+  // Bloqueio permanente e inviolavel para bancos, corretoras e meios de pagamento.
+  if (hostname && isHardBlockedHost(hostname)) {
+    return {
+      decision: 'block',
+      reason: `Dominio financeiro ou sensivel "${hostname}" bloqueado permanentemente por seguranca.`,
+      hostname,
+      risk,
+      hardBlocked: true
+    };
   }
 
   // Regras explicitas por dominio tem precedencia na ordem block -> allow -> ask.
@@ -165,7 +191,6 @@ export function evaluateToolPermission(
     };
   }
 
-  // Modo padrao: assisted -> solicita confirmacao no Side Panel para interacoes e navegacao.
   return {
     decision: 'ask',
     reason: `Modo assistido: confirme "${toolName}"${hostname ? ` em ${hostname}` : ''}.`,
