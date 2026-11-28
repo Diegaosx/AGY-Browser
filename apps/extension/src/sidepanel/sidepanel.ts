@@ -869,7 +869,7 @@ function bindEvents(): void {
         merged.set(m.id, m.label || m.id);
       }
       for (const m of remoteModels) {
-        if (m.id && !merged.has(m.id)) {
+        if (m.id && !m.id.includes('3.8') && !merged.has(m.id)) {
           merged.set(m.id, m.label || m.id);
         }
       }

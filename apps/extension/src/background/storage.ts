@@ -29,11 +29,17 @@ export const DEFAULT_SESSION: RuntimeSessionState = {
   tabGroupId: null
 };
 
+const DEPRECATED_MODELS = new Set(['gemini-3.8-flash', 'gemini-3.8-flash-high']);
+
 export async function getSettings(): Promise<ExtensionSettings> {
   const result = await chrome.storage.local.get(SETTINGS_KEY);
   const raw = result[SETTINGS_KEY] as Partial<ExtensionSettings> | undefined;
+  const painelAgy = { ...DEFAULT_SETTINGS.painelAgy, ...(raw?.painelAgy || {}) };
+  if (!painelAgy.selectedModel || DEPRECATED_MODELS.has(painelAgy.selectedModel)) {
+    painelAgy.selectedModel = DEFAULT_SETTINGS.painelAgy.selectedModel;
+  }
   return {
-    painelAgy: { ...DEFAULT_SETTINGS.painelAgy, ...(raw?.painelAgy || {}) },
+    painelAgy,
     bridge: { ...DEFAULT_SETTINGS.bridge, ...(raw?.bridge || {}) },
     policy: {
       mode: raw?.policy?.mode || DEFAULT_SETTINGS.policy.mode,

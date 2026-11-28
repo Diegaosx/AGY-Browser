@@ -8,13 +8,11 @@ export interface PainelModel {
 }
 
 export const BUILTIN_PAINEL_MODELS: PainelModel[] = [
-  { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
-  { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
-  { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)', is_default: true },
-  { id: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (Extra High)' },
-  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' },
-  { id: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' },
-  { id: 'claude-opus-5.5', label: 'Beta Opus 5.5' }
+  { id: 'gemini-4-hydrogen-low', label: 'Hydrogen Low' },
+  { id: 'gemini-4-hydrogen-medium', label: 'Hydrogen Medium', is_default: true },
+  { id: 'gemini-4-hydrogen-high', label: 'Hydrogen High' },
+  { id: 'gemini-4-hydrogen-xhigh', label: 'Hydrogen Extra High' },
+  { id: 'claude-opus-5.5', label: 'Opus 5.5' }
 ];
 
 export interface ChatMessage {
@@ -188,7 +186,7 @@ async function callPainelChat(
       Authorization: `Bearer ${token}`
     },
     body: JSON.stringify({
-      model: config.selectedModel || 'gemini-4-hydrogen-high',
+      model: config.selectedModel || 'gemini-4-hydrogen-medium',
       stream: true,
       messages
     })
