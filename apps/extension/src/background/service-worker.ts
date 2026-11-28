@@ -1,4 +1,11 @@
-import type { ExtensionSettings } from '@agy-browser/shared';
+import {
+  PROTECTED_PROTOCOLS,
+  isHardBlockedHost,
+  matchDomainPattern,
+  parseUrlTarget,
+  validateSafeWebUrl,
+  type ExtensionSettings
+} from '@agy-browser/shared';
 import { connectBridge, disconnectBridge, isReconnectAlarm } from './bridge-client.js';
 import { detachDebugger, markDebuggerDetached } from './cdp-manager.js';
 import { getSessionState, getSettings, saveSettings, updateSessionState } from './storage.js';
@@ -107,6 +114,77 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       case 'CLEAR_AUDIT': {
         const session = await updateSessionState({ auditLog: [] });
         sendResponse({ ok: true, data: session });
+        break;
+      }
+
+      case 'LIST_SHAREABLE_TABS': {
+        const settings = await getSettings();
+        const tabs = await chrome.tabs.query({ currentWindow: true });
+        const safeTabs = tabs
+          .filter((t) => {
+            if (!t.id || !t.url) return false;
+            const { protocol, hostname } = parseUrlTarget(t.url);
+            if (protocol && PROTECTED_PROTOCOLS.includes(protocol)) return false;
+            if (hostname && isHardBlockedHost(hostname)) return false;
+            return !settings.policy.rules.some(
+              (r) => r.action === 'block' && matchDomainPattern(hostname, r.pattern)
+            );
+          })
+          .map((t) => ({
+            id: t.id!,
+            title: t.title || t.url || 'Aba sem titulo',
+            url: t.url || '',
+            favIconUrl: t.favIconUrl || '',
+            active: t.active
+          }));
+        sendResponse({ ok: true, data: safeTabs });
+        break;
+      }
+
+      case 'START_REGION_SELECT': {
+        const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+        if (!active?.id || !active.url) {
+          throw new Error('Nenhuma aba web ativa disponivel para selecao na tela.');
+        }
+        const check = validateSafeWebUrl(active.url);
+        if (!check.allowed) {
+          throw new Error(check.reason || 'Aba protegida nao pode ser capturada.');
+        }
+        try {
+          const ping = await chrome.tabs.sendMessage(active.id, { type: 'PING' });
+          if (!ping?.ok) throw new Error('no ping');
+        } catch {
+          await chrome.scripting.executeScript({ target: { tabId: active.id }, files: ['content.js'] });
+        }
+        await chrome.tabs.sendMessage(active.id, { type: 'START_REGION_SELECT' });
+        sendResponse({ ok: true, data: { tabId: active.id } });
+        break;
+      }
+
+      case 'REGION_SELECTED': {
+        let fullScreenshotDataUrl = '';
+        try {
+          const windowId = _sender.tab?.windowId;
+          fullScreenshotDataUrl = await chrome.tabs.captureVisibleTab(windowId as number, { format: 'png' });
+        } catch {
+          fullScreenshotDataUrl = '';
+        }
+        chrome.runtime
+          .sendMessage({
+            type: 'REGION_CAPTURED',
+            payload: {
+              ...(message.payload as Record<string, unknown>),
+              fullScreenshotDataUrl
+            }
+          })
+          .catch(() => {});
+        sendResponse({ ok: true });
+        break;
+      }
+
+      case 'REGION_CANCELLED': {
+        chrome.runtime.sendMessage({ type: 'REGION_CANCELLED' }).catch(() => {});
+        sendResponse({ ok: true });
         break;
       }
 

@@ -19,6 +19,24 @@ import {
 } from './painel-agy-client.js';
 import { renderMarkdownToElement } from './markdown.js';
 
+interface ComposerAttachment {
+  id: string;
+  kind: 'region' | 'image' | 'file';
+  name: string;
+  dataUrl?: string;
+  textContent?: string;
+  pageUrl?: string;
+  pageTitle?: string;
+}
+
+interface ShareableTab {
+  id: number;
+  title: string;
+  url: string;
+  favIconUrl: string;
+  active: boolean;
+}
+
 interface UiChatItem {
   kind: 'user' | 'assistant' | 'system' | 'tool';
   text?: string;
@@ -31,6 +49,7 @@ interface UiChatItem {
   meta?: ResponseMeta;
   rating?: 'like' | 'dislike' | null;
   llmHistoryBeforeLen?: number;
+  attachments?: Array<{ kind: 'region' | 'image' | 'file'; name: string; dataUrl?: string }>;
 }
 
 interface SavedConversation {
@@ -50,6 +69,7 @@ interface SavedSkill {
 
 const CONVERSATIONS_KEY = 'agy_conversations_v1';
 const SKILLS_KEY = 'agy_skills_v1';
+const PERSONALIZED_KEY = 'agy_personalized_v1';
 const MAX_SAVED_CONVERSATIONS = 25;
 
 let currentSettings: ExtensionSettings;
@@ -57,6 +77,9 @@ let currentSession: RuntimeSessionState;
 let activeAbortController: AbortController | null = null;
 let shareActiveTab = true;
 let activeTabMeta: { id?: number; title: string; url: string } | null = null;
+let pendingAttachments: ComposerAttachment[] = [];
+const extraSharedTabs = new Map<number, ShareableTab>();
+let personalizedEnabled = true;
 
 let activeConversationId: string = crypto.randomUUID();
 let uiItems: UiChatItem[] = [];
@@ -276,7 +299,9 @@ function updateSendButtonState(): void {
   const btn = el<HTMLButtonElement>('btn-send-or-stop');
   const iconSend = el<SVGElement>('icon-send');
   const iconStop = el<SVGElement>('icon-stop');
-  const hasText = Boolean(el<HTMLTextAreaElement>('prompt-input').value.trim());
+  const hasText =
+    Boolean(el<HTMLTextAreaElement>('prompt-input').value.trim()) ||
+    pendingAttachments.length > 0;
 
   if (activeAbortController) {
     btn.classList.remove('ready');
@@ -549,6 +574,23 @@ async function editAndResendFromUserItem(item: UiChatItem, newText: string): Pro
 function createUserMessageNode(item: UiChatItem): HTMLElement {
   const wrap = document.createElement('div');
   wrap.className = 'msg-user-wrap';
+
+  if (item.attachments && item.attachments.length > 0) {
+    const attRow = document.createElement('div');
+    attRow.className = 'msg-user-attachments';
+    for (const att of item.attachments) {
+      if (att.dataUrl) {
+        const img = document.createElement('img');
+        img.className = 'msg-user-thumb';
+        img.src = att.dataUrl;
+        img.alt = att.name;
+        attRow.appendChild(img);
+      }
+    }
+    if (attRow.childElementCount > 0) {
+      wrap.appendChild(attRow);
+    }
+  }
 
   const bubble = document.createElement('div');
   bubble.className = 'msg msg-user';
@@ -857,13 +899,209 @@ async function refreshActiveTabLabel(): Promise<void> {
   const label = el<HTMLSpanElement>('share-tab-label');
   bar.classList.toggle('paused', !shareActiveTab);
 
-  if (!shareActiveTab) {
+  if (!shareActiveTab && extraSharedTabs.size === 0) {
     label.textContent = 'Compartilhamento da aba pausado';
+  } else if (extraSharedTabs.size > 0) {
+    const total = extraSharedTabs.size + (shareActiveTab && activeTabMeta?.url ? 1 : 0);
+    label.textContent = `Compartilhando ${total} guia(s)`;
   } else if (activeTabMeta?.title) {
     label.textContent = `Compartilhando "${activeTabMeta.title}"`;
   } else {
     label.textContent = 'Compartilhando aba atual';
   }
+}
+
+function renderAttachmentsStrip(): void {
+  const strip = el<HTMLDivElement>('attachments-strip');
+  strip.innerHTML = '';
+
+  if (pendingAttachments.length === 0) {
+    strip.classList.add('hidden');
+    updateSendButtonState();
+    return;
+  }
+
+  strip.classList.remove('hidden');
+  for (const att of pendingAttachments) {
+    if (att.dataUrl) {
+      const card = document.createElement('div');
+      card.className = 'attach-thumb-card';
+      const img = document.createElement('img');
+      img.src = att.dataUrl;
+      img.alt = att.name;
+      card.appendChild(img);
+
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'attach-remove-btn';
+      rm.textContent = '×';
+      rm.title = 'Remover anexo';
+      rm.addEventListener('click', () => {
+        pendingAttachments = pendingAttachments.filter((a) => a.id !== att.id);
+        renderAttachmentsStrip();
+      });
+      card.appendChild(rm);
+      strip.appendChild(card);
+    } else {
+      const pill = document.createElement('div');
+      pill.className = 'attach-file-pill';
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = att.name;
+      pill.appendChild(nameSpan);
+
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'attach-remove-btn';
+      rm.textContent = '×';
+      rm.title = 'Remover arquivo';
+      rm.addEventListener('click', () => {
+        pendingAttachments = pendingAttachments.filter((a) => a.id !== att.id);
+        renderAttachmentsStrip();
+      });
+      pill.appendChild(rm);
+      strip.appendChild(pill);
+    }
+  }
+  updateSendButtonState();
+}
+
+async function cropScreenshotToDataUrl(
+  fullDataUrl: string,
+  rect: { x: number; y: number; width: number; height: number; dpr?: number }
+): Promise<string> {
+  if (!fullDataUrl) return '';
+  return await new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const dpr = rect.dpr || 1;
+        const sx = Math.max(0, Math.round(rect.x * dpr));
+        const sy = Math.max(0, Math.round(rect.y * dpr));
+        const sw = Math.max(1, Math.min(img.width - sx, Math.round(rect.width * dpr)));
+        const sh = Math.max(1, Math.min(img.height - sy, Math.round(rect.height * dpr)));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = sw;
+        canvas.height = sh;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(fullDataUrl);
+          return;
+        }
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+        resolve(canvas.toDataURL('image/png'));
+      } catch {
+        resolve(fullDataUrl);
+      }
+    };
+    img.onerror = () => resolve(fullDataUrl);
+    img.src = fullDataUrl;
+  });
+}
+
+function createPlusTabRow(tab: ShareableTab): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'menu-item plus-tab-item';
+
+  const left = document.createElement('div');
+  left.className = 'plus-tab-left';
+
+  if (tab.favIconUrl && /^https?:\/\//i.test(tab.favIconUrl)) {
+    const img = document.createElement('img');
+    img.className = 'tab-favicon';
+    img.src = tab.favIconUrl;
+    img.alt = '';
+    left.appendChild(img);
+  } else {
+    const globe = document.createElement('span');
+    globe.className = 'muted';
+    globe.textContent = '@';
+    left.appendChild(globe);
+  }
+
+  const title = document.createElement('span');
+  title.className = 'tab-title-trunc';
+  title.textContent = tab.title;
+  left.appendChild(title);
+
+  if (tab.active) {
+    const tag = document.createElement('span');
+    tag.className = 'tab-current-tag';
+    tag.textContent = '• Guia atual';
+    left.appendChild(tag);
+  }
+
+  const isSelected = tab.active ? shareActiveTab : extraSharedTabs.has(tab.id);
+  const check = document.createElement('span');
+  check.className = 'tab-check';
+  check.textContent = isSelected ? '✓' : '';
+
+  btn.appendChild(left);
+  btn.appendChild(check);
+  btn.addEventListener('click', () => {
+    if (tab.active) {
+      shareActiveTab = !shareActiveTab;
+    } else if (extraSharedTabs.has(tab.id)) {
+      extraSharedTabs.delete(tab.id);
+    } else {
+      extraSharedTabs.set(tab.id, tab);
+    }
+    void refreshActiveTabLabel();
+    void refreshPlusTabsMenu();
+  });
+
+  return btn;
+}
+
+async function refreshPlusTabsMenu(): Promise<void> {
+  try {
+    const tabs = await sendBg<ShareableTab[]>({ type: 'LIST_SHAREABLE_TABS' });
+    const previewContainer = el<HTMLDivElement>('plus-tabs-preview');
+    const allContainer = el<HTMLDivElement>('plus-tabs-all');
+    const moreBtn = el<HTMLButtonElement>('plus-more-tabs');
+
+    previewContainer.innerHTML = '';
+    allContainer.innerHTML = '';
+
+    if (tabs.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'menu-item muted';
+      empty.textContent = 'Nenhuma guia web disponivel';
+      previewContainer.appendChild(empty);
+      moreBtn.classList.add('hidden');
+      return;
+    }
+
+    const sorted = [...tabs].sort((a, b) => Number(b.active) - Number(a.active));
+    for (const t of sorted.slice(0, 3)) {
+      previewContainer.appendChild(createPlusTabRow(t));
+    }
+    for (const t of sorted) {
+      allContainer.appendChild(createPlusTabRow(t));
+    }
+    moreBtn.classList.toggle('hidden', sorted.length <= 3);
+  } catch {
+    // ignore
+  }
+}
+
+function closePlusMenu(): void {
+  el<HTMLElement>('plus-menu').classList.add('hidden');
+  el<HTMLElement>('plus-view-main').classList.remove('hidden');
+  el<HTMLElement>('plus-view-all-tabs').classList.add('hidden');
+  el<SVGElement>('icon-plus').classList.remove('hidden');
+  el<SVGElement>('icon-plus-close').classList.add('hidden');
+}
+
+function openPlusMenu(showAllTabs = false): void {
+  el<HTMLElement>('skills-menu').classList.add('hidden');
+  void refreshPlusTabsMenu();
+  el<HTMLElement>('plus-menu').classList.remove('hidden');
+  el<HTMLElement>('plus-view-main').classList.toggle('hidden', showAllTabs);
+  el<HTMLElement>('plus-view-all-tabs').classList.toggle('hidden', !showAllTabs);
+  el<SVGElement>('icon-plus').classList.add('hidden');
+  el<SVGElement>('icon-plus-close').classList.remove('hidden');
 }
 
 function renderStatus(): void {
@@ -1076,27 +1314,58 @@ function renderMenuConversations(): void {
 
 async function handleSendPrompt(overrideText?: string): Promise<void> {
   const input = el<HTMLTextAreaElement>('prompt-input');
-  const rawPrompt = (overrideText ?? input.value).trim();
-  if (!rawPrompt || activeAbortController) return;
+  const typedText = (overrideText ?? input.value).trim();
+  if ((!typedText && pendingAttachments.length === 0) || activeAbortController) return;
 
+  const rawPrompt = typedText || 'Analise o conteudo selecionado/anexado.';
   if (!overrideText) {
     input.value = '';
     input.style.height = 'auto';
   }
+
+  const attachmentsForTurn = [...pendingAttachments];
+  pendingAttachments = [];
+  renderAttachmentsStrip();
   updateSendButtonState();
 
   const historyLenBeforeTurn = conversationHistory.length;
   appendChatMessage('user', rawPrompt, false, true, {
     kind: 'user',
     text: rawPrompt,
-    llmHistoryBeforeLen: historyLenBeforeTurn
+    llmHistoryBeforeLen: historyLenBeforeTurn,
+    attachments: attachmentsForTurn.map((a) => ({
+      kind: a.kind,
+      name: a.name,
+      dataUrl: a.dataUrl
+    }))
   });
 
-  let promptForModel = rawPrompt;
+  const contextLines: string[] = [];
   if (shareActiveTab && activeTabMeta?.url) {
     const idPart = activeTabMeta.id !== undefined ? `tabId=${activeTabMeta.id}, ` : '';
-    promptForModel = `[Contexto da aba ativa atual: ${idPart}titulo="${activeTabMeta.title}", url="${activeTabMeta.url}"]\n\n${rawPrompt}`;
+    contextLines.push(`[Contexto da aba ativa atual: ${idPart}titulo="${activeTabMeta.title}", url="${activeTabMeta.url}"]`);
   }
+  for (const extraTab of extraSharedTabs.values()) {
+    contextLines.push(`[Guia adicional compartilhada: tabId=${extraTab.id}, titulo="${extraTab.title}", url="${extraTab.url}"]`);
+  }
+  for (const att of attachmentsForTurn) {
+    if (att.kind === 'region') {
+      contextLines.push(
+        `<selected_screen_region url="${att.pageUrl || ''}" title="${att.pageTitle || ''}">\n${att.textContent || '[regiao visual selecionada sem texto extraido]'}\n</selected_screen_region>`
+      );
+    } else if (att.textContent) {
+      contextLines.push(`<attached_file name="${att.name}">\n${att.textContent}\n</attached_file>`);
+    } else {
+      contextLines.push(`[Imagem anexada pelo usuario: ${att.name}]`);
+    }
+  }
+  if (personalizedEnabled && savedSkills.length > 0) {
+    const names = savedSkills.slice(0, 6).map((s) => s.name).join(', ');
+    contextLines.push(`[Inteligencia Personalizada ativa; habilidades salvas: ${names}]`);
+  }
+
+  const promptForModel =
+    contextLines.length > 0 ? `${contextLines.join('\n')}\n\n${rawPrompt}` : rawPrompt;
 
   activeAbortController = new AbortController();
   updateSendButtonState();
@@ -1336,36 +1605,117 @@ function bindEvents(): void {
 
   el<HTMLButtonElement>('btn-toggle-share').addEventListener('click', () => {
     shareActiveTab = !shareActiveTab;
+    if (!shareActiveTab) {
+      extraSharedTabs.clear();
+    }
     void refreshActiveTabLabel();
   });
 
   const plusMenu = el<HTMLElement>('plus-menu');
+  const skillsMenu = el<HTMLElement>('skills-menu');
+
   el<HTMLButtonElement>('btn-plus').addEventListener('click', (e) => {
     e.stopPropagation();
-    renderPlusSkillsMenu();
-    plusMenu.classList.toggle('hidden');
+    if (plusMenu.classList.contains('hidden')) {
+      openPlusMenu(false);
+    } else {
+      closePlusMenu();
+    }
   });
+  plusMenu.addEventListener('click', (e) => e.stopPropagation());
+  skillsMenu.addEventListener('click', (e) => e.stopPropagation());
+
   document.addEventListener('click', () => {
-    plusMenu.classList.add('hidden');
+    closePlusMenu();
+    skillsMenu.classList.add('hidden');
   });
-  el<HTMLButtonElement>('plus-open-skills').addEventListener('click', () => openAddSkillView());
-  el<HTMLButtonElement>('plus-toggle-share').addEventListener('click', () => {
-    shareActiveTab = !shareActiveTab;
-    void refreshActiveTabLabel();
+
+  el<HTMLButtonElement>('plus-more-tabs').addEventListener('click', () => {
+    el<HTMLElement>('plus-view-main').classList.add('hidden');
+    el<HTMLElement>('plus-view-all-tabs').classList.remove('hidden');
   });
-  el<HTMLButtonElement>('plus-open-painel').addEventListener('click', () => showView('painel'));
-  el<HTMLButtonElement>('plus-open-policy').addEventListener('click', () => showView('policy'));
+
+  el<HTMLButtonElement>('plus-back-from-tabs').addEventListener('click', () => {
+    el<HTMLElement>('plus-view-all-tabs').classList.add('hidden');
+    el<HTMLElement>('plus-view-main').classList.remove('hidden');
+  });
+
+  el<HTMLButtonElement>('plus-select-region').addEventListener('click', async () => {
+    closePlusMenu();
+    try {
+      await sendBg({ type: 'START_REGION_SELECT' });
+    } catch (err) {
+      appendChatMessage('system', err instanceof Error ? err.message : String(err), true, false);
+    }
+  });
+
+  const fileInput = el<HTMLInputElement>('file-upload-input');
+  el<HTMLButtonElement>('plus-upload-files').addEventListener('click', () => {
+    closePlusMenu();
+    fileInput.click();
+  });
+
+  fileInput.addEventListener('change', async () => {
+    const files = Array.from(fileInput.files || []);
+    for (const file of files) {
+      if (file.type.startsWith('image/')) {
+        const dataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.readAsDataURL(file);
+        });
+        pendingAttachments.push({
+          id: crypto.randomUUID(),
+          kind: 'image',
+          name: file.name,
+          dataUrl
+        });
+      } else {
+        const text = await file.text().catch(() => '');
+        pendingAttachments.push({
+          id: crypto.randomUUID(),
+          kind: 'file',
+          name: file.name,
+          textContent: text.slice(0, 20000)
+        });
+      }
+    }
+    fileInput.value = '';
+    renderAttachmentsStrip();
+  });
+
+  const togglePers = el<HTMLInputElement>('toggle-personalized');
+  togglePers.checked = personalizedEnabled;
+  togglePers.addEventListener('change', async () => {
+    personalizedEnabled = togglePers.checked;
+    await chrome.storage.local.set({ [PERSONALIZED_KEY]: personalizedEnabled });
+  });
+
+  el<HTMLButtonElement>('plus-new-chat').addEventListener('click', () => {
+    closePlusMenu();
+    startNewConversation();
+  });
+
+  el<HTMLButtonElement>('plus-open-skills').addEventListener('click', () => {
+    skillsMenu.classList.add('hidden');
+    openAddSkillView();
+  });
 
   const promptInput = el<HTMLTextAreaElement>('prompt-input');
   promptInput.addEventListener('input', () => {
     promptInput.style.height = 'auto';
     promptInput.style.height = `${Math.min(promptInput.scrollHeight, 110)}px`;
     updateSendButtonState();
+
     if (promptInput.value === '/') {
+      closePlusMenu();
       renderPlusSkillsMenu();
-      plusMenu.classList.remove('hidden');
-    } else if (!promptInput.value.startsWith('/')) {
-      plusMenu.classList.add('hidden');
+      skillsMenu.classList.remove('hidden');
+    } else if (promptInput.value.endsWith('@')) {
+      skillsMenu.classList.add('hidden');
+      openPlusMenu(true);
+    } else {
+      skillsMenu.classList.add('hidden');
     }
   });
   promptInput.addEventListener('keydown', (e) => {
@@ -1549,16 +1899,43 @@ function bindEvents(): void {
       renderRules();
       renderStatus();
       syncModelSelects(currentSettings.painelAgy.selectedModel);
+    } else if (message?.type === 'REGION_CAPTURED') {
+      const payload = message.payload as {
+        rect: { x: number; y: number; width: number; height: number; dpr?: number };
+        extractedText?: string;
+        pageUrl?: string;
+        pageTitle?: string;
+        fullScreenshotDataUrl?: string;
+      };
+      void (async () => {
+        const cropped = payload.fullScreenshotDataUrl
+          ? await cropScreenshotToDataUrl(payload.fullScreenshotDataUrl, payload.rect)
+          : '';
+        pendingAttachments.push({
+          id: crypto.randomUUID(),
+          kind: 'region',
+          name: `Recorte (${payload.pageTitle || 'pagina'})`,
+          dataUrl: cropped || undefined,
+          textContent: payload.extractedText || '',
+          pageUrl: payload.pageUrl,
+          pageTitle: payload.pageTitle
+        });
+        renderAttachmentsStrip();
+      })();
     }
   });
 }
 
 async function init(): Promise<void> {
-  const [data] = await Promise.all([
+  const [data, persData] = await Promise.all([
     sendBg<{ settings: ExtensionSettings; session: RuntimeSessionState }>({ type: 'GET_STATE' }),
+    chrome.storage.local.get(PERSONALIZED_KEY),
     loadSavedConversations(),
     loadSavedSkills()
   ]);
+  if (typeof persData[PERSONALIZED_KEY] === 'boolean') {
+    personalizedEnabled = persData[PERSONALIZED_KEY];
+  }
 
   currentSettings = data.settings;
   currentSession = data.session;
