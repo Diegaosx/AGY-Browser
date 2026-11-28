@@ -8,11 +8,18 @@ import type {
   PendingApproval,
   RuntimeSessionState
 } from '@agy-browser/shared';
-import { BUILTIN_PAINEL_MODELS, fetchPainelModels, runPainelAgyAgentLoop } from './painel-agy-client.js';
+import {
+  BUILTIN_PAINEL_MODELS,
+  fetchPainelModels,
+  runPainelAgyAgentLoop,
+  type ChatMessage
+} from './painel-agy-client.js';
+import { renderMarkdownToElement } from './markdown.js';
 
 let currentSettings: ExtensionSettings;
 let currentSession: RuntimeSessionState;
 let activeAbortController: AbortController | null = null;
+const conversationHistory: ChatMessage[] = [];
 
 async function sendBg<T = unknown>(message: Record<string, unknown>): Promise<T> {
   const response = await chrome.runtime.sendMessage(message);
@@ -28,13 +35,166 @@ function el<T extends HTMLElement>(id: string): T {
   return node as T;
 }
 
-function appendChatMessage(kind: 'user' | 'assistant' | 'tool' | 'system', text: string, isError = false): void {
+function appendChatMessage(kind: 'user' | 'assistant' | 'system', text: string, isError = false): void {
   const feed = el<HTMLDivElement>('chat-feed');
   const div = document.createElement('div');
   div.className = `msg msg-${kind}${isError ? ' err' : ''}`;
-  div.textContent = text;
+  if (kind === 'assistant') {
+    div.appendChild(renderMarkdownToElement(text));
+  } else {
+    div.textContent = text;
+  }
   feed.appendChild(div);
   feed.scrollTop = feed.scrollHeight;
+}
+
+function describeToolAction(tool: string, args: Record<string, unknown>): string {
+  switch (tool) {
+    case 'tabs_context':
+      return 'Verificando abas visiveis';
+    case 'tabs_create':
+      return `Abrindo nova aba${typeof args.url === 'string' && args.url ? ` (${args.url.slice(0, 42)})` : ''}`;
+    case 'tabs_close':
+      return 'Fechando aba';
+    case 'navigate': {
+      if (args.action && args.action !== 'goto') return `Navegando (${String(args.action)})`;
+      if (typeof args.url === 'string') {
+        try {
+          return `Navegando para ${new URL(args.url).hostname}`;
+        } catch {
+          return 'Navegando na aba';
+        }
+      }
+      return 'Navegando na aba';
+    }
+    case 'read_page':
+      return 'Mapeando elementos da pagina';
+    case 'get_page_text':
+      return 'Lendo conteudo da pagina';
+    case 'screenshot':
+      return 'Capturando tela da aba';
+    case 'computer':
+      return `Executando acao (${String(args.action || 'interacao')})`;
+    case 'form_input':
+      return `Preenchendo campo ${String(args.refId || '')}`;
+    default:
+      return `Executando ${tool}`;
+  }
+}
+
+function formatToolResultStatus(tool: string, ok: boolean, summary: string): string {
+  if (!ok) return `Erro: ${summary.slice(0, 80)}`;
+  try {
+    const parsed = JSON.parse(summary) as Record<string, unknown>;
+    if (tool === 'tabs_context' && Array.isArray(parsed.tabs)) {
+      return `${parsed.tabs.length} aba(s)`;
+    }
+    if (tool === 'read_page' && typeof parsed.elementCount === 'number') {
+      return `${parsed.elementCount} elementos`;
+    }
+    if (tool === 'get_page_text' && typeof parsed.text === 'string') {
+      return `${parsed.text.length} chars`;
+    }
+  } catch {
+    // Segue com status padrao.
+  }
+  return 'Concluido';
+}
+
+function createToolCard(tool: string, args: Record<string, unknown>) {
+  const feed = el<HTMLDivElement>('chat-feed');
+  const details = document.createElement('details');
+  details.className = 'tool-card running';
+
+  const summary = document.createElement('summary');
+  const title = document.createElement('span');
+  title.className = 'tool-title';
+  title.textContent = describeToolAction(tool, args);
+
+  const status = document.createElement('span');
+  status.className = 'tool-status';
+  status.textContent = 'Executando...';
+
+  summary.appendChild(title);
+  summary.appendChild(status);
+
+  const detail = document.createElement('pre');
+  detail.className = 'tool-detail';
+  detail.textContent = `Parametros:\n${JSON.stringify(args, null, 2)}`;
+
+  details.appendChild(summary);
+  details.appendChild(detail);
+  feed.appendChild(details);
+  feed.scrollTop = feed.scrollHeight;
+
+  return {
+    finish(ok: boolean, rawResult: string) {
+      details.classList.remove('running');
+      if (!ok) details.classList.add('err');
+      status.textContent = formatToolResultStatus(tool, ok, rawResult);
+      detail.textContent += `\n\nResultado:\n${rawResult.slice(0, 600)}`;
+    }
+  };
+}
+
+function createLiveActivityIndicator(initialText: string) {
+  const feed = el<HTMLDivElement>('chat-feed');
+  const box = document.createElement('div');
+  box.className = 'live-activity';
+
+  const head = document.createElement('div');
+  head.className = 'live-activity-head';
+
+  const left = document.createElement('div');
+  left.className = 'live-activity-left';
+  const dot = document.createElement('span');
+  dot.className = 'pulse-dot';
+  const label = document.createElement('span');
+  label.textContent = initialText;
+  left.appendChild(dot);
+  left.appendChild(label);
+
+  const timerEl = document.createElement('span');
+  timerEl.className = 'live-timer';
+  timerEl.textContent = '0s';
+
+  head.appendChild(left);
+  head.appendChild(timerEl);
+  box.appendChild(head);
+
+  const previewEl = document.createElement('div');
+  previewEl.className = 'live-preview hidden';
+  box.appendChild(previewEl);
+
+  feed.appendChild(box);
+  feed.scrollTop = feed.scrollHeight;
+
+  const startedAt = Date.now();
+  const interval = window.setInterval(() => {
+    const secs = Math.floor((Date.now() - startedAt) / 1000);
+    timerEl.textContent = `${secs}s`;
+  }, 500);
+
+  return {
+    setPhase(text: string) {
+      label.textContent = text;
+      previewEl.classList.add('hidden');
+      previewEl.innerHTML = '';
+      feed.appendChild(box);
+      feed.scrollTop = feed.scrollHeight;
+    },
+    setPreview(markdown: string) {
+      previewEl.classList.remove('hidden');
+      previewEl.innerHTML = '';
+      previewEl.appendChild(renderMarkdownToElement(markdown));
+      feed.appendChild(box);
+      feed.scrollTop = feed.scrollHeight;
+    },
+    remove() {
+      clearInterval(interval);
+      box.remove();
+    }
+  };
 }
 
 function renderStatus(): void {
@@ -172,43 +332,44 @@ async function handleSendPrompt(): Promise<void> {
 
   const sendBtn = el<HTMLButtonElement>('btn-send');
   sendBtn.disabled = true;
+  sendBtn.textContent = 'Enviando...';
   activeAbortController = new AbortController();
   await sendBg({ type: 'SET_AGENT_RUNNING', running: true }).catch(() => {});
 
+  const activity = createLiveActivityIndicator('Conectando ao Antigravity...');
+  let activeToolCard: ReturnType<typeof createToolCard> | null = null;
+
   try {
-    await runPainelAgyAgentLoop(currentSettings.painelAgy, prompt, {
-      signal: activeAbortController.signal,
-      onStepText: (text) => appendChatMessage('assistant', text),
-      onToolStart: (tool, args) => appendChatMessage('tool', `Executando ${tool} ${JSON.stringify(args)}`),
-      onToolResult: (tool, ok, summary) => {
-        if (!ok) {
-          appendChatMessage('tool', `${tool} -> ERRO: ${summary}`, true);
-          return;
+    await runPainelAgyAgentLoop(
+      currentSettings.painelAgy,
+      prompt,
+      {
+        signal: activeAbortController.signal,
+        onPhaseChange: (phase) => activity.setPhase(phase),
+        onStreamPreview: (partial) => activity.setPreview(partial),
+        onStepText: (text) => {
+          appendChatMessage('assistant', text);
+        },
+        onToolStart: (tool, args) => {
+          activeToolCard = createToolCard(tool, args);
+        },
+        onToolResult: (_tool, ok, summary) => {
+          activeToolCard?.finish(ok, summary);
+          activeToolCard = null;
+        },
+        executeTool: async (tool, args) => {
+          return await sendBg({ type: 'RUN_TOOL', tool, args });
         }
-        try {
-          const parsed = JSON.parse(summary) as Record<string, unknown>;
-          if (tool === 'tabs_context' && Array.isArray(parsed.tabs)) {
-            appendChatMessage('tool', `tabs_context -> OK (${parsed.tabs.length} aba(s) visiveis)`);
-            return;
-          }
-          if (tool === 'read_page' && typeof parsed.elementCount === 'number') {
-            appendChatMessage('tool', `read_page -> OK (${parsed.elementCount} elementos)`);
-            return;
-          }
-        } catch {
-          // Resumo textual ou truncado segue abaixo.
-        }
-        appendChatMessage('tool', `${tool} -> OK: ${summary.slice(0, 140)}`);
       },
-      executeTool: async (tool, args) => {
-        return await sendBg({ type: 'RUN_TOOL', tool, args });
-      }
-    });
+      conversationHistory
+    );
   } catch (err) {
-    appendChatMessage('tool', err instanceof Error ? err.message : String(err), true);
+    appendChatMessage('system', err instanceof Error ? err.message : String(err), true);
   } finally {
+    activity.remove();
     activeAbortController = null;
     sendBtn.disabled = false;
+    sendBtn.textContent = 'Enviar';
     await sendBg({ type: 'SET_AGENT_RUNNING', running: false }).catch(() => {});
   }
 }
@@ -241,6 +402,7 @@ function bindEvents(): void {
   });
 
   el<HTMLButtonElement>('btn-clear-chat').addEventListener('click', () => {
+    conversationHistory.length = 0;
     el<HTMLDivElement>('chat-feed').innerHTML = '';
   });
 

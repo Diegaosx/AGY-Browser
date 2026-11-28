@@ -17,17 +17,19 @@ export const BUILTIN_PAINEL_MODELS: PainelModel[] = [
   { id: 'claude-opus-5.5', label: 'Beta Opus 5.5' }
 ];
 
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
 export interface AgentStepCallbacks {
+  onPhaseChange?: (phase: string) => void;
+  onStreamPreview?: (partialText: string) => void;
   onStepText: (text: string) => void;
   onToolStart: (tool: string, args: Record<string, unknown>) => void;
   onToolResult: (tool: string, ok: boolean, summary: string) => void;
   executeTool: (tool: string, args: Record<string, unknown>) => Promise<unknown>;
   signal: AbortSignal;
-}
-
-interface ChatMessage {
-  role: 'system' | 'user' | 'assistant';
-  content: string;
 }
 
 export function normalizeBaseUrl(rawUrl: string): string {
@@ -106,7 +108,10 @@ function compactObservation(result: unknown): string {
   return str.slice(0, 12000);
 }
 
-async function readSseCompletion(response: Response): Promise<string> {
+async function readSseCompletion(
+  response: Response,
+  onStreamPreview?: (partialText: string) => void
+): Promise<string> {
   if (!response.body) {
     return '';
   }
@@ -143,6 +148,12 @@ async function readSseCompletion(response: Response): Promise<string> {
         const delta = chunk.choices?.[0]?.delta?.content ?? chunk.choices?.[0]?.message?.content ?? '';
         if (delta) {
           fullText += delta;
+          if (onStreamPreview) {
+            const visible = fullText.replace(/<tool_call>[\s\S]*$/i, '').trim();
+            if (visible) {
+              onStreamPreview(visible);
+            }
+          }
         }
       } catch (err) {
         if (err instanceof Error && err.message && !err.message.includes('JSON')) {
@@ -158,7 +169,8 @@ async function readSseCompletion(response: Response): Promise<string> {
 async function callPainelChat(
   config: PainelAgyConfig,
   messages: ChatMessage[],
-  signal: AbortSignal
+  signal: AbortSignal,
+  onStreamPreview?: (partialText: string) => void
 ): Promise<string> {
   const token = config.apiToken.trim();
   if (!token) {
@@ -189,7 +201,7 @@ async function callPainelChat(
 
   const contentType = (response.headers.get('content-type') || '').toLowerCase();
   if (contentType.includes('text/event-stream')) {
-    return await readSseCompletion(response);
+    return await readSseCompletion(response, onStreamPreview);
   }
 
   const payload = (await response.json()) as {
@@ -208,23 +220,34 @@ export async function runPainelAgyAgentLoop(
   config: PainelAgyConfig,
   userPrompt: string,
   callbacks: AgentStepCallbacks,
+  history: ChatMessage[] = [],
   maxSteps = 14
 ): Promise<string> {
-  const messages: ChatMessage[] = [
-    { role: 'system', content: buildAgentSystemPrompt() },
-    { role: 'user', content: userPrompt }
-  ];
+  if (history.length === 0) {
+    history.push({ role: 'system', content: buildAgentSystemPrompt() });
+  }
+  history.push({ role: 'user', content: userPrompt });
 
   for (let step = 0; step < maxSteps; step++) {
     if (callbacks.signal.aborted) {
       throw new Error('Execucao interrompida pelo usuario.');
     }
 
-    const assistantText = await callPainelChat(config, messages, callbacks.signal);
+    callbacks.onPhaseChange?.(
+      step === 0 ? 'Pensando com o Antigravity...' : 'Analisando resultado e proximo passo...'
+    );
+
+    const assistantText = await callPainelChat(
+      config,
+      history,
+      callbacks.signal,
+      callbacks.onStreamPreview
+    );
     const call = parseToolCall(assistantText);
 
     if (!call) {
       const cleanFinal = assistantText.trim() || 'Tarefa concluida.';
+      history.push({ role: 'assistant', content: cleanFinal });
       callbacks.onStepText(cleanFinal);
       return cleanFinal;
     }
@@ -234,21 +257,22 @@ export async function runPainelAgyAgentLoop(
       callbacks.onStepText(thoughtText);
     }
 
-    messages.push({ role: 'assistant', content: assistantText });
+    history.push({ role: 'assistant', content: assistantText });
+    callbacks.onPhaseChange?.(`Executando ${call.tool}...`);
     callbacks.onToolStart(call.tool, call.args);
 
     try {
       const result = await callbacks.executeTool(call.tool, call.args);
       const obs = compactObservation(result);
       callbacks.onToolResult(call.tool, true, obs);
-      messages.push({
+      history.push({
         role: 'user',
         content: `<tool_result tool="${call.tool}" status="ok">\n${obs}\n</tool_result>`
       });
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       callbacks.onToolResult(call.tool, false, errMsg);
-      messages.push({
+      history.push({
         role: 'user',
         content: `<tool_result tool="${call.tool}" status="error">\n${errMsg}\n</tool_result>`
       });
