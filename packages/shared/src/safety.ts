@@ -146,15 +146,15 @@ export interface ElementActionContext {
 
 const DESTRUCTIVE_ACTION_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
   {
-    pattern: /\b(delete|remove|destroy|purge|erase|drop|apagar|excluir|deletar|remover|limpar)\b[\s\S]{0,40}\b(repo|repository|repositories|repositorio|repositorios|organization|organizacao|project|projeto|database|banco de dados|table|tabela|workspace|cluster|servidor|server|account|conta|user|usuario)\b/i,
-    reason: 'Bloqueio permanente: exclusao de repositorio, conta, projeto ou infraestrutura nao e permitida.'
+    pattern: /\b(delete|remove|destroy|purge|erase|drop|truncate|apagar|excluir|deletar|remover|limpar)\b[\s\S]{0,40}\b(repo|repository|repositories|repositorio|repositorios|organization|organizacao|project|projeto|database|databases|banco de dados|bancos de dados|schema|table|tabela|tabelas|workspace|cluster|servidor|server|account|conta|user|usuario)\b/i,
+    reason: 'Bloqueio permanente: exclusao de repositorio, banco de dados, conta, projeto ou infraestrutura e acao exclusiva do usuario.'
   },
   {
     pattern: /\b(delete|apagar|excluir|deletar|esvaziar|empty|purge)\b[\s\S]{0,35}\b(all|todos|todas|forever|permanentemente|permanently|trash|lixeira|spam|inbox|caixa|emails?|e-mails?|mensagens?|messages?|conversations?|conversas?|files?|arquivos?)\b/i,
-    reason: 'Bloqueio permanente: exclusao em massa ou permanente de e-mails, mensagens ou arquivos nao e permitida.'
+    reason: 'Bloqueio permanente: exclusao de e-mails, mensagens ou arquivos e acao exclusiva do usuario.'
   },
   {
-    pattern: /\b(esvaziar lixeira|empty trash|empty spam|delete forever|excluir permanentemente|delete this repository|apagar este repositorio|close account|encerrar conta|deactivate account|desativar conta|revoke all|revogar tudo)\b/i,
+    pattern: /\b(esvaziar lixeira|empty trash|empty spam|delete forever|excluir permanentemente|delete this repository|apagar este repositorio|drop database|drop table|close account|encerrar conta|deactivate account|desativar conta|revoke all|revogar tudo)\b/i,
     reason: 'Bloqueio permanente: acao destrutiva irreversivel bloqueada pela politica de seguranca.'
   },
   {
@@ -168,7 +168,15 @@ const DESTRUCTIVE_ACTION_PATTERNS: Array<{ pattern: RegExp; reason: string }> = 
 ];
 
 const SENSITIVE_FIELD_PATTERNS =
-  /\b(password|passcode|senha|pin|cvv|cvc|csc|security.?code|codigo.?seguranca|card.?number|numero.?cartao|cc-number|cc-csc|seed.?phrase|recovery.?phrase|frase.?secreta|private.?key|chave.?privada)\b/i;
+  /\b(password|passcode|senha|pin|cvv|cvc|csc|security.?code|codigo.?seguranca|card.?number|numero.?cartao|cc-number|cc-csc|current-password|new-password|one-time-code|otp|2fa|token.?acesso|seed.?phrase|recovery.?phrase|frase.?secreta|private.?key|chave.?privada)\b/i;
+
+const LOGIN_SUBMIT_PATTERNS =
+  /\b(sign\s*in|log\s*in|fazer\s+login|iniciar\s+sess[aã]o|acessar\s+conta|entrar\s+na\s+conta|continuar\s+com\s+(google|facebook|meta|apple|github|microsoft|x|linkedin)|continue\s+with\s+(google|facebook|meta|apple|github|microsoft)|entrar\s+com\s+(google|facebook|apple|github)|verify\s*2fa|autenticar)\b/i;
+
+const EXACT_LOGIN_BUTTON_PATTERN = /^(entrar|login|log\s*in|sign\s*in|conecte-se|fazer\s*login)$/i;
+
+const LOGIN_URL_OR_CONTAINER_PATTERN =
+  /(\/login|\/signin|\/sign-in|\/auth\/|accounts\.google\.com|login\.microsoftonline\.com|facebook\.com\/login|github\.com\/login|github\.com\/session|x\.com\/i\/flow\/login|instagram\.com\/accounts\/login)/i;
 
 /**
  * Verifica se o hostname pertence a um dominio financeiro ou bancario bloqueado em definitivo.
@@ -225,6 +233,40 @@ export function validateSafeWebUrl(rawUrl: string): SafetyCheckResult {
   return { allowed: true };
 }
 
+export interface PromptCredentialCheck {
+  hasCredentials: boolean;
+  sanitizedText: string;
+}
+
+const PROMPT_KEY_VALUE_CREDENTIAL_PATTERN =
+  /\b(minha\s+senha|my\s+password|a\s+senha|senha|password|passcode|pass|pin|cvv|cvc|chave\s+privada|private\s+key|seed\s+phrase|frase\s+secreta|codigo\s+2fa|otp)\b(\s*(?:(?:é|e|is|atual|de acesso)\s*)?[:=]\s*|\s+(?:é|e|is)\s+)("[^"\n]{3,}"|'[^'\n]{3,}'|\S{3,})/gi;
+
+const PROMPT_TOKEN_SECRET_PATTERN =
+  /\b(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g;
+
+/**
+ * Detecta senhas ou credenciais informadas no prompt do usuario e as remove imediatamente
+ * para que nunca sejam enviadas aos modelos nem gravadas no historico local.
+ */
+export function sanitizePromptCredentials(rawText: string): PromptCredentialCheck {
+  let detected = false;
+  let sanitized = rawText.replace(
+    PROMPT_KEY_VALUE_CREDENTIAL_PATTERN,
+    (_full, label: string, sep: string) => {
+      detected = true;
+      return `${label}${sep}[CREDENCIAL REMOVIDA POR SEGURANCA]`;
+    }
+  );
+  sanitized = sanitized.replace(PROMPT_TOKEN_SECRET_PATTERN, () => {
+    detected = true;
+    return '[CREDENCIAL REMOVIDA POR SEGURANCA]';
+  });
+  return {
+    hasCredentials: detected,
+    sanitizedText: sanitized
+  };
+}
+
 /**
  * Classifica o contexto de um elemento alvo antes de clicar, submeter ou preencher.
  */
@@ -232,30 +274,64 @@ export function evaluateElementActionSafety(
   actionKind: 'click' | 'form_input' | 'type',
   ctx: ElementActionContext
 ): SafetyCheckResult {
-  if (actionKind === 'form_input') {
-    if ((ctx.type || '').toLowerCase() === 'password') {
-      return {
-        allowed: false,
-        reason: 'Bloqueio permanente: preenchimento automatico em campos de senha nao e permitido.'
-      };
-    }
-
-    const fieldFingerprint = [ctx.type, ctx.name, ctx.id, ctx.autocomplete, ctx.ariaLabel, ctx.title]
-      .filter(Boolean)
-      .join(' ');
-    if (SENSITIVE_FIELD_PATTERNS.test(fieldFingerprint)) {
-      return {
-        allowed: false,
-        reason: 'Bloqueio permanente: campo sensivel (senha, cartao, CVV, PIN ou chave privada) protegido.'
-      };
-    }
-  }
-
   const actionText = [ctx.text, ctx.ariaLabel, ctx.title, ctx.name, ctx.id]
     .filter(Boolean)
     .join(' ')
     .replace(/\s+/g, ' ')
     .trim();
+
+  const isAuthPageOrForm =
+    LOGIN_URL_OR_CONTAINER_PATTERN.test(ctx.pageUrl || '') ||
+    /\b(sign\s*in\s*to|fazer\s+login|iniciar\s+sess[aã]o|esqueceu\s+a\s+senha|forgot\s+password|two-factor\s+authentication|verificacao\s+em\s+duas\s+etapas)\b/i.test(
+      `${ctx.pageTitle || ''} ${ctx.containerText || ''}`
+    );
+
+  if (actionKind === 'form_input' || actionKind === 'type') {
+    if ((ctx.type || '').toLowerCase() === 'password') {
+      return {
+        allowed: false,
+        reason:
+          'Bloqueio permanente: a extensao nunca digita senhas nem realiza login. Autentique-se manualmente no navegador.'
+      };
+    }
+
+    const fieldFingerprint = [ctx.type, ctx.name, ctx.id, ctx.autocomplete, ctx.ariaLabel, ctx.title, ctx.text]
+      .filter(Boolean)
+      .join(' ');
+    if (SENSITIVE_FIELD_PATTERNS.test(fieldFingerprint)) {
+      return {
+        allowed: false,
+        reason:
+          'Bloqueio permanente: campo sensivel (senha, PIN, 2FA, cartao ou chave privada) protegido. Acao exclusiva do usuario.'
+      };
+    }
+
+    if (
+      isAuthPageOrForm &&
+      /\b(email|e-mail|user|username|usuario|login|account|identifier|phone|telefone|cpf)\b/i.test(
+        fieldFingerprint
+      )
+    ) {
+      return {
+        allowed: false,
+        reason:
+          'Bloqueio permanente: a extensao nao realiza login nem autenticacao em plataformas. Entre na conta manualmente antes de continuar.'
+      };
+    }
+  }
+
+  if (actionKind === 'click') {
+    if (
+      LOGIN_SUBMIT_PATTERNS.test(actionText) ||
+      (isAuthPageOrForm && EXACT_LOGIN_BUTTON_PATTERN.test(actionText))
+    ) {
+      return {
+        allowed: false,
+        reason:
+          'Bloqueio permanente: a extensao nao realiza login ou autenticacao em e-mails, redes sociais ou plataformas. Faca login manualmente no navegador.'
+      };
+    }
+  }
 
   const fullContext = [actionText, ctx.containerText]
     .filter(Boolean)

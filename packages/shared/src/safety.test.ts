@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   evaluateElementActionSafety,
   isHardBlockedHost,
+  sanitizePromptCredentials,
   validateSafeWebUrl
 } from './safety.js';
 import { evaluateToolPermission } from './policy.js';
@@ -63,9 +64,13 @@ test('evaluateElementActionSafety blocks repository deletion, email purge, and f
   );
 });
 
-test('evaluateElementActionSafety blocks password and card fields on form_input', () => {
+test('evaluateElementActionSafety blocks password, database purge, and login/auth flows including type action', () => {
   assert.equal(
     evaluateElementActionSafety('form_input', { type: 'password', name: 'pwd' }).allowed,
+    false
+  );
+  assert.equal(
+    evaluateElementActionSafety('type', { type: 'password', name: 'pass' }).allowed,
     false
   );
   assert.equal(
@@ -73,7 +78,41 @@ test('evaluateElementActionSafety blocks password and card fields on form_input'
     false
   );
   assert.equal(
+    evaluateElementActionSafety('click', { text: 'Excluir banco de dados' }).allowed,
+    false
+  );
+  assert.equal(
+    evaluateElementActionSafety('click', { text: 'Continuar com Google' }).allowed,
+    false
+  );
+  assert.equal(
+    evaluateElementActionSafety('type', {
+      type: 'email',
+      name: 'email',
+      pageUrl: 'https://accounts.google.com/v3/signin'
+    }).allowed,
+    false
+  );
+  assert.equal(
+    evaluateElementActionSafety('click', {
+      text: 'Entrar',
+      pageUrl: 'https://facebook.com/login'
+    }).allowed,
+    false
+  );
+  assert.equal(
     evaluateElementActionSafety('form_input', { type: 'text', name: 'destination', ariaLabel: 'Destino' }).allowed,
     true
   );
+});
+
+test('sanitizePromptCredentials redacts explicit passwords and secret tokens while keeping normal questions intact', () => {
+  const withSecret = sanitizePromptCredentials('Entre no sistema usando senha: MeuSegredo99 e pin=4321');
+  assert.equal(withSecret.hasCredentials, true);
+  assert.equal(withSecret.sanitizedText.includes('MeuSegredo99'), false);
+  assert.equal(withSecret.sanitizedText.includes('4321'), false);
+  assert.equal(withSecret.sanitizedText.includes('[CREDENCIAL REMOVIDA POR SEGURANCA]'), true);
+
+  const normalQuestion = sanitizePromptCredentials('Como a extensao protege quando aparece campo de senha?');
+  assert.equal(normalQuestion.hasCredentials, false);
 });

@@ -1,12 +1,13 @@
-import type {
-  AuditEntry,
-  AutonomyMode,
-  BridgeTransportMode,
-  DomainRule,
-  DomainRuleAction,
-  ExtensionSettings,
-  PendingApproval,
-  RuntimeSessionState
+import {
+  sanitizePromptCredentials,
+  type AuditEntry,
+  type AutonomyMode,
+  type BridgeTransportMode,
+  type DomainRule,
+  type DomainRuleAction,
+  type ExtensionSettings,
+  type PendingApproval,
+  type RuntimeSessionState
 } from '@agy-browser/shared';
 import {
   BUILTIN_PAINEL_MODELS,
@@ -1321,6 +1322,17 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
   if (!overrideText) {
     input.value = '';
     input.style.height = 'auto';
+  }
+
+  const credCheck = sanitizePromptCredentials(rawPrompt);
+  if (credCheck.hasCredentials) {
+    appendChatMessage(
+      'system',
+      'Por seguranca, senhas e credenciais informadas foram deletadas imediatamente e nenhuma acao usando credenciais sera executada. A extensao nunca digita senhas nem realiza login; autentique-se manualmente no navegador antes de continuar.',
+      true
+    );
+    updateSendButtonState();
+    return;
   }
 
   const attachmentsForTurn = [...pendingAttachments];

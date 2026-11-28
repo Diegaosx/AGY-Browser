@@ -120,7 +120,8 @@ Hospedar o conteudo de `PRIVACY_POLICY.md` em URL HTTPS publica definitiva (ex: 
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
-| 0.5.4 | 2026-11-28 | Blindagem movendo prompt proprietario para o backend Painel AGY, minificacao de producao no build e preparacao para Chrome Web Store | Draft |
+| 0.5.5 | 2026-11-28 | Bloqueio estrito de login/autenticacao e exclusao imediata de senhas/credenciais informadas | Draft |
+| 0.5.4 | 2026-11-28 | Blindagem movendo prompt proprietario para o backend Painel AGY, minificacao de producao no build e preparacao para Chrome Web Store | Archive |
 | 0.5.3 | 2026-11-28 | Visao computacional multimodal comprimida para screenshots, regioes e imagens | Archive |
 | 0.5.2 | 2026-11-28 | Leitura DOM profunda (Shadow DOM, iframes, switches, filtro query) | Archive |
 | 0.5.1 | 2026-11-28 | Grupo unico AGY Browser, teto de 3 abas e reciclagem anti-vazamento | Archive |

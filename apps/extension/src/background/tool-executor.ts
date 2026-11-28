@@ -8,6 +8,7 @@ import {
   matchDomainPattern,
   parseUrlTarget,
   pickWorkerTabForReuse,
+  sanitizePromptCredentials,
   selectExistingAgentGroupId,
   validateSafeWebUrl,
   type AuditEntry,
@@ -321,15 +322,26 @@ export async function executeTool(
     throw new Error(evaluation.reason);
   }
 
-  // Inspecao deterministica pre-acao para bloquear exclusoes irreversiveis, acoes financeiras e campos sensiveis.
+  // Inspecao deterministica pre-acao para bloquear exclusoes irreversiveis, acoes financeiras, login e campos sensiveis.
   if (targetTab?.id !== undefined && (toolName === 'computer' || toolName === 'form_input')) {
     const actionName = String(rawArgs.action || '');
     const keyName = String(rawArgs.key || '');
+
+    if (
+      (toolName === 'form_input' && typeof rawArgs.value === 'string' && sanitizePromptCredentials(rawArgs.value).hasCredentials) ||
+      (actionName === 'type' && typeof rawArgs.text === 'string' && sanitizePromptCredentials(rawArgs.text).hasCredentials)
+    ) {
+      const reason = 'Bloqueio permanente: credenciais ou senhas nao podem ser digitadas automaticamente pela extensao.';
+      await recordAudit('blocked', reason);
+      throw new Error(reason);
+    }
+
     const needsInspect =
       toolName === 'form_input' ||
       actionName === 'click' ||
       actionName === 'double_click' ||
       actionName === 'right_click' ||
+      actionName === 'type' ||
       (actionName === 'press_key' && (keyName === 'Enter' || keyName === 'Space' || keyName === ' '));
 
     if (needsInspect) {
@@ -339,10 +351,8 @@ export async function executeTool(
         x: typeof rawArgs.x === 'number' ? rawArgs.x : undefined,
         y: typeof rawArgs.y === 'number' ? rawArgs.y : undefined
       });
-      const safety = evaluateElementActionSafety(
-        toolName === 'form_input' ? 'form_input' : 'click',
-        ctx
-      );
+      const safetyKind = toolName === 'form_input' ? 'form_input' : actionName === 'type' ? 'type' : 'click';
+      const safety = evaluateElementActionSafety(safetyKind, ctx);
       if (!safety.allowed) {
         const reason = safety.reason || 'Acao bloqueada pela politica de seguranca.';
         await recordAudit('blocked', reason);
