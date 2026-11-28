@@ -149,6 +149,14 @@
           <span>Inspecionar elementos e formularios</span>
         </button>
       </div>
+
+      <div class="trust-badge-note" aria-label="Aviso permanente de seguranca">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          <path d="M9 12l2 2 4-4" />
+        </svg>
+        <span>Por seguranca: nao faz login, descarta senhas na hora e bloqueia bancos e exclusoes.</span>
+      </div>
     </div>
 
     <div id="chat-feed" class="chat-feed hidden"></div>
@@ -305,7 +313,7 @@
       </label>
       <div class="row-actions">
         <button id="btn-test-painel" class="btn btn-secondary btn-sm" type="button">Testar e Carregar Modelos</button>
-        <button id="btn-save-painel" class="btn btn-primary btn-sm" type="button">Salvar Credenciais</button>
+        <button id="btn-save-painel" class="btn btn-primary btn-sm" type="button">Salvar Token de Acesso</button>
       </div>
       <div id="painel-feedback" class="feedback muted"></div>
     </div>
@@ -315,7 +323,7 @@
     <div class="card">
       <h3>Blindagem Permanente</h3>
       <p class="muted">
-        Bancos, corretoras, pagamentos, campos de senha/cartao e acoes destrutivas irreversiveis (exclusao de e-mails, repositorios, contas ou transferencias) sao bloqueados em definitivo mesmo no modo autonomo.
+        Bancos, corretoras, movimentacoes financeiras, telas de login/autenticacao, campos de senha/cartao/2FA e exclusoes irreversiveis (e-mails, repositorios, bancos de dados ou contas) sao bloqueados em definitivo mesmo no modo autonomo. Qualquer senha informada no chat e deletada imediatamente e nenhuma acao com credenciais e executada — autentique-se manualmente no navegador antes de iniciar.
       </p>
     </div>
 
