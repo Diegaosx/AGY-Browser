@@ -8,7 +8,21 @@ interface ExtractedElement {
   placeholder?: string;
   value?: string;
   href?: string;
+  state?: {
+    checked?: boolean;
+    expanded?: boolean;
+    selected?: boolean;
+    disabled?: boolean;
+  };
+  inShadow?: boolean;
+  inIframe?: boolean;
   rect: { x: number; y: number; width: number; height: number };
+}
+
+interface DomRootEntry {
+  root: Document | ShadowRoot;
+  inShadow: boolean;
+  inIframe: boolean;
 }
 
 const INTERACTIVE_SELECTOR = [
@@ -22,19 +36,51 @@ const INTERACTIVE_SELECTOR = [
   '[role="textbox"]',
   '[role="checkbox"]',
   '[role="radio"]',
+  '[role="switch"]',
   '[role="combobox"]',
+  '[role="option"]',
   '[role="menuitem"]',
+  '[role="menuitemcheckbox"]',
+  '[role="menuitemradio"]',
   '[role="tab"]',
+  '[role="treeitem"]',
+  '[aria-haspopup]',
+  '[aria-expanded]',
+  '[tabindex="0"]',
+  '[onclick]',
   '[contenteditable="true"]',
   'summary'
 ].join(',');
 
 let nextRefCounter = 1;
+const refElementMap = new Map<string, HTMLElement>();
 const INDICATOR_ID = 'agy-browser-active-indicator';
+
+function getElementViewportRect(el: HTMLElement): DOMRect {
+  const rect = el.getBoundingClientRect();
+  let offsetX = 0;
+  let offsetY = 0;
+  let win: Window | null = el.ownerDocument?.defaultView || window;
+
+  try {
+    while (win && win !== window && win.frameElement) {
+      const frameRect = win.frameElement.getBoundingClientRect();
+      offsetX += frameRect.left;
+      offsetY += frameRect.top;
+      win = win.parent;
+    }
+  } catch {
+    // Iframe cross-origin nao acessivel.
+  }
+
+  if (offsetX === 0 && offsetY === 0) return rect;
+  return new DOMRect(rect.left + offsetX, rect.top + offsetY, rect.width, rect.height);
+}
 
 function isVisible(el: HTMLElement): boolean {
   if (el.getAttribute('aria-hidden') === 'true') return false;
-  const style = window.getComputedStyle(el);
+  const view = el.ownerDocument?.defaultView || window;
+  const style = view.getComputedStyle(el);
   if (
     style.display === 'none' ||
     style.visibility === 'hidden' ||
@@ -47,15 +93,65 @@ function isVisible(el: HTMLElement): boolean {
   return rect.width > 1 && rect.height > 1;
 }
 
+function isInsideViewport(rect: DOMRect): boolean {
+  return rect.bottom >= 0 && rect.top <= window.innerHeight && rect.right >= 0 && rect.left <= window.innerWidth;
+}
+
 function getOrAssignRefId(el: HTMLElement): string {
   const existing = el.getAttribute('data-agy-ref');
-  if (existing) return existing;
+  if (existing) {
+    refElementMap.set(existing, el);
+    return existing;
+  }
   const refId = `e${nextRefCounter++}`;
   el.setAttribute('data-agy-ref', refId);
+  refElementMap.set(refId, el);
   return refId;
 }
 
+function collectDomRoots(maxRoots = 120): DomRootEntry[] {
+  const roots: DomRootEntry[] = [];
+  const queue: DomRootEntry[] = [{ root: document, inShadow: false, inIframe: false }];
+  const visited = new Set<Document | ShadowRoot>([document]);
+
+  while (queue.length > 0 && roots.length < maxRoots) {
+    const current = queue.shift()!;
+    roots.push(current);
+
+    let allNodes: Element[] = [];
+    try {
+      allNodes = Array.from(current.root.querySelectorAll('*'));
+    } catch {
+      continue;
+    }
+
+    for (const node of allNodes) {
+      if (node instanceof HTMLElement && node.shadowRoot && !visited.has(node.shadowRoot)) {
+        visited.add(node.shadowRoot);
+        queue.push({ root: node.shadowRoot, inShadow: true, inIframe: current.inIframe });
+      }
+      if (node instanceof HTMLIFrameElement) {
+        try {
+          const doc = node.contentDocument;
+          if (doc && !visited.has(doc) && isVisible(node)) {
+            visited.add(doc);
+            queue.push({ root: doc, inShadow: current.inShadow, inIframe: true });
+          }
+        } catch {
+          // Iframe cross-origin bloqueado por SOP.
+        }
+      }
+      if (roots.length + queue.length >= maxRoots) break;
+    }
+  }
+
+  return roots;
+}
+
 function resolveLabel(el: HTMLElement): string | undefined {
+  const doc = el.ownerDocument || document;
+  const rootNode = el.getRootNode() as Document | ShadowRoot;
+
   const ariaLabel = el.getAttribute('aria-label');
   if (ariaLabel?.trim()) return ariaLabel.trim();
 
@@ -63,69 +159,214 @@ function resolveLabel(el: HTMLElement): string | undefined {
   if (ariaLabelledBy) {
     const labelText = ariaLabelledBy
       .split(/\s+/)
-      .map((id) => document.getElementById(id)?.innerText?.trim() || '')
+      .map((id) => {
+        const target =
+          (typeof (rootNode as ShadowRoot).getElementById === 'function'
+            ? (rootNode as ShadowRoot).getElementById(id)
+            : null) || doc.getElementById(id);
+        return target?.innerText?.trim() || target?.textContent?.trim() || '';
+      })
       .filter(Boolean)
       .join(' ');
     if (labelText) return labelText;
   }
 
+  for (const attr of ['title', 'data-tooltip', 'data-tooltip-content', 'data-original-title']) {
+    const val = el.getAttribute(attr);
+    if (val?.trim()) return val.trim();
+  }
+
   const id = el.id;
   if (id) {
-    const label = document.querySelector(`label[for="${CSS.escape(id)}"]`) as HTMLElement | null;
+    const escaped = CSS.escape(id);
+    const label =
+      (rootNode.querySelector(`label[for="${escaped}"]`) as HTMLElement | null) ||
+      (doc.querySelector(`label[for="${escaped}"]`) as HTMLElement | null);
     if (label?.innerText?.trim()) return label.innerText.trim();
   }
 
   const parentLabel = el.closest('label');
   if (parentLabel?.innerText?.trim()) return parentLabel.innerText.trim();
 
+  // Icones SVG ou botoes apenas com icone / imagem interna.
+  const nestedIcon = el.querySelector('svg title, svg[aria-label], [aria-label], img[alt]');
+  if (nestedIcon) {
+    const nestedText =
+      nestedIcon.getAttribute('aria-label') ||
+      nestedIcon.getAttribute('alt') ||
+      nestedIcon.textContent ||
+      '';
+    if (nestedText.trim()) return nestedText.trim();
+  }
+
+  const testId = el.getAttribute('data-testid') || el.getAttribute('name');
+  if (testId?.trim()) return testId.trim();
+
   return undefined;
 }
 
-function readPageTree(interactiveOnly = false, maxElements = 120) {
-  const seen = new Set<HTMLElement>();
-  const orderedCandidates: HTMLElement[] = [];
+function readElementState(el: HTMLElement): ExtractedElement['state'] | undefined {
+  const state: NonNullable<ExtractedElement['state']> = {};
+  let hasState = false;
 
-  const pushUnique = (nodes: Iterable<HTMLElement>) => {
-    for (const node of nodes) {
-      if (!seen.has(node)) {
-        seen.add(node);
-        orderedCandidates.push(node);
+  if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) {
+    state.checked = el.checked;
+    hasState = true;
+  } else {
+    const ariaChecked = el.getAttribute('aria-checked');
+    if (ariaChecked === 'true' || ariaChecked === 'false') {
+      state.checked = ariaChecked === 'true';
+      hasState = true;
+    }
+  }
+
+  const ariaExpanded = el.getAttribute('aria-expanded');
+  if (ariaExpanded === 'true' || ariaExpanded === 'false') {
+    state.expanded = ariaExpanded === 'true';
+    hasState = true;
+  }
+
+  const ariaSelected = el.getAttribute('aria-selected');
+  if (ariaSelected === 'true') {
+    state.selected = true;
+    hasState = true;
+  }
+
+  if (
+    (el instanceof HTMLButtonElement ||
+      el instanceof HTMLInputElement ||
+      el instanceof HTMLSelectElement ||
+      el instanceof HTMLTextAreaElement) &&
+    el.disabled
+  ) {
+    state.disabled = true;
+    hasState = true;
+  } else if (el.getAttribute('aria-disabled') === 'true') {
+    state.disabled = true;
+    hasState = true;
+  }
+
+  return hasState ? state : undefined;
+}
+
+interface ReadPageOptions {
+  interactiveOnly?: boolean;
+  inViewportOnly?: boolean;
+  query?: string;
+  maxElements?: number;
+}
+
+function readPageTree(options: ReadPageOptions = {}) {
+  const interactiveOnly = Boolean(options.interactiveOnly);
+  const inViewportOnly = Boolean(options.inViewportOnly);
+  const maxElements = Math.max(10, Math.min(Number(options.maxElements || 220), 500));
+  const queryTerms = (options.query || '')
+    .toLowerCase()
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  const roots = collectDomRoots();
+  const seen = new Set<HTMLElement>();
+  const dialogNodes: Array<{ el: HTMLElement; meta: DomRootEntry }> = [];
+  const viewportNodes: Array<{ el: HTMLElement; meta: DomRootEntry }> = [];
+  const offscreenNodes: Array<{ el: HTMLElement; meta: DomRootEntry }> = [];
+  const structuralNodes: Array<{ el: HTMLElement; meta: DomRootEntry }> = [];
+
+  for (const rootEntry of roots) {
+    // 1. Modais, menus e listboxes abertos tem prioridade maxima.
+    const overlays = Array.from(
+      rootEntry.root.querySelectorAll<HTMLElement>(
+        '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"]'
+      )
+    ).filter(isVisible);
+
+    for (const overlay of overlays) {
+      for (const el of overlay.querySelectorAll<HTMLElement>(INTERACTIVE_SELECTOR)) {
+        if (!seen.has(el)) {
+          seen.add(el);
+          dialogNodes.push({ el, meta: rootEntry });
+        }
       }
     }
-  };
 
-  // 1. Prioriza elementos interativos dentro de modais/dialogos abertos (ex: Nova mensagem do Gmail).
-  const dialogs = Array.from(
-    document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')
-  ).filter(isVisible);
-  for (const dialog of dialogs) {
-    pushUnique(dialog.querySelectorAll<HTMLElement>(INTERACTIVE_SELECTOR));
+    // 2. Demais controles interativos, priorizando os visiveis na viewport.
+    for (const el of rootEntry.root.querySelectorAll<HTMLElement>(INTERACTIVE_SELECTOR)) {
+      if (seen.has(el) || !isVisible(el)) continue;
+      seen.add(el);
+      const rect = getElementViewportRect(el);
+      if (isInsideViewport(rect)) {
+        viewportNodes.push({ el, meta: rootEntry });
+      } else if (!inViewportOnly) {
+        offscreenNodes.push({ el, meta: rootEntry });
+      }
+    }
+
+    // 3. Conteudo estrutural apenas se interactiveOnly for false.
+    if (!interactiveOnly) {
+      for (const el of rootEntry.root.querySelectorAll<HTMLElement>('h1, h2, h3, h4, p, legend')) {
+        if (seen.has(el) || !isVisible(el)) continue;
+        seen.add(el);
+        structuralNodes.push({ el, meta: rootEntry });
+      }
+    }
   }
 
-  // 2. Demais elementos interativos da pagina.
-  pushUnique(document.querySelectorAll<HTMLElement>(INTERACTIVE_SELECTOR));
-
-  // 3. Conteudo textual estrutural apenas com o orcamento restante.
-  if (!interactiveOnly) {
-    pushUnique(document.querySelectorAll<HTMLElement>('h1, h2, h3, h4, p'));
-  }
-
+  const orderedCandidates = [...dialogNodes, ...viewportNodes, ...offscreenNodes, ...structuralNodes];
   const elements: ExtractedElement[] = [];
-  for (const el of orderedCandidates) {
-    if (elements.length >= maxElements) break;
+  let totalMatched = 0;
+
+  for (const { el, meta } of orderedCandidates) {
     if (!isVisible(el)) continue;
 
-    const rect = el.getBoundingClientRect();
+    const rect = getElementViewportRect(el);
+    if (inViewportOnly && !isInsideViewport(rect)) continue;
+
     const tag = el.tagName.toLowerCase();
     const role = el.getAttribute('role') || tag;
     const text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 140);
     const label = resolveLabel(el);
+    const placeholder =
+      'placeholder' in el && typeof (el as HTMLInputElement).placeholder === 'string'
+        ? (el as HTMLInputElement).placeholder.slice(0, 100)
+        : undefined;
+
+    let value: string | undefined;
+    let inputType: string | undefined;
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
+      if (el instanceof HTMLInputElement) {
+        inputType = el.type;
+        if (el.type === 'checkbox' || el.type === 'radio') {
+          value = String(el.checked);
+        } else if (el.type !== 'password') {
+          value = el.value.slice(0, 120);
+        }
+      } else {
+        value = el.value.slice(0, 120);
+      }
+    }
+    const href = el instanceof HTMLAnchorElement && el.href ? el.href.slice(0, 200) : undefined;
 
     if (!interactiveOnly && !text && !label && tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
       continue;
     }
 
+    if (queryTerms.length > 0) {
+      const haystack = [text, label, placeholder, value, href, role, tag, el.id]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      if (!queryTerms.every((term) => haystack.includes(term))) {
+        continue;
+      }
+    }
+
+    totalMatched++;
+    if (elements.length >= maxElements) continue;
+
     const refId = getOrAssignRefId(el);
+    const state = readElementState(el);
+
     const item: ExtractedElement = {
       refId,
       tag,
@@ -139,29 +380,19 @@ function readPageTree(interactiveOnly = false, maxElements = 120) {
       }
     };
 
+    if (inputType) item.type = inputType;
     if (label) item.label = label.slice(0, 100);
-    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
-      if (el instanceof HTMLInputElement) {
-        item.type = el.type;
-        if (el.type === 'checkbox' || el.type === 'radio') {
-          item.value = String(el.checked);
-        } else if (el.type !== 'password') {
-          item.value = el.value.slice(0, 120);
-        }
-      } else {
-        item.value = el.value.slice(0, 120);
-      }
-      if ('placeholder' in el && el.placeholder) {
-        item.placeholder = el.placeholder.slice(0, 100);
-      }
-    }
-    if (el instanceof HTMLAnchorElement && el.href) {
-      item.href = el.href.slice(0, 200);
-    }
+    if (placeholder) item.placeholder = placeholder;
+    if (value !== undefined && value !== '') item.value = value;
+    if (href) item.href = href;
+    if (state) item.state = state;
+    if (meta.inShadow) item.inShadow = true;
+    if (meta.inIframe) item.inIframe = true;
 
     elements.push(item);
   }
 
+  const scrollHeight = Math.max(document.documentElement.scrollHeight || 0, document.body?.scrollHeight || 0);
   return {
     title: document.title,
     url: location.href,
@@ -169,19 +400,36 @@ function readPageTree(interactiveOnly = false, maxElements = 120) {
       width: window.innerWidth,
       height: window.innerHeight,
       scrollX: window.scrollX,
-      scrollY: window.scrollY
+      scrollY: window.scrollY,
+      scrollHeight,
+      canScrollDown: window.scrollY + window.innerHeight < scrollHeight - 20
     },
     elementCount: elements.length,
+    totalMatched,
+    truncated: totalMatched > elements.length,
+    shadowAndIframeRootsScanned: roots.length,
     elements
   };
 }
 
 function getPageText(maxChars = 15000) {
   const root = (document.querySelector('main, article, [role="main"]') as HTMLElement | null) || document.body;
-  const text = (root?.innerText || '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  const parts: string[] = [];
+  const mainText = (root?.innerText || '').replace(/\n{3,}/g, '\n\n').trim();
+  if (mainText) parts.push(mainText);
 
+  // Inclui modais abertos fora de <main> e iframes acessiveis do mesmo dominio.
+  for (const entry of collectDomRoots(30)) {
+    if (entry.root === document) continue;
+    const bodyEl =
+      entry.root instanceof Document ? entry.root.body : (entry.root.host as HTMLElement | null);
+    const subText = (bodyEl?.innerText || entry.root.textContent || '').replace(/\s+/g, ' ').trim();
+    if (subText && !mainText.includes(subText.slice(0, 60))) {
+      parts.push(subText);
+    }
+  }
+
+  const text = parts.join('\n\n').trim();
   return {
     title: document.title,
     url: location.href,
@@ -191,10 +439,15 @@ function getPageText(maxChars = 15000) {
 }
 
 function findElementByRef(refId: string): HTMLElement {
+  const mapped = refElementMap.get(refId);
+  if (mapped && mapped.isConnected) {
+    return mapped;
+  }
   const el = document.querySelector(`[data-agy-ref="${CSS.escape(refId)}"]`) as HTMLElement | null;
   if (!el) {
     throw new Error(`Elemento com refId "${refId}" nao encontrado na pagina atual. Execute read_page novamente.`);
   }
+  refElementMap.set(refId, el);
   return el;
 }
 
@@ -275,7 +528,7 @@ function applyFormInput(refId: string, value: string | boolean, submit = false) 
 function getElementCenter(refId: string) {
   const el = findElementByRef(refId);
   el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-  const rect = el.getBoundingClientRect();
+  const rect = getElementViewportRect(el);
   return {
     x: Math.round(rect.left + rect.width / 2),
     y: Math.round(rect.top + rect.height / 2)
@@ -569,7 +822,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       case 'READ_PAGE':
         sendResponse({
           ok: true,
-          data: readPageTree(Boolean(message.interactiveOnly), Number(message.maxElements || 120))
+          data: readPageTree({
+            interactiveOnly: Boolean(message.interactiveOnly),
+            inViewportOnly: Boolean(message.inViewportOnly),
+            query: typeof message.query === 'string' ? message.query : undefined,
+            maxElements: Number(message.maxElements || 220)
+          })
         });
         return false;
       case 'GET_PAGE_TEXT':

@@ -99,7 +99,7 @@ function buildAgentSystemPrompt(): string {
     'PROTOCOLO DE EXECUCAO:',
     '1. Sempre que precisar inspecionar ou agir no navegador, responda com UM bloco JSON no formato exato:',
     '<tool_call>{"tool":"nome_da_ferramenta","args":{"param":"valor"}}</tool_call>',
-    '2. Antes de clicar ou preencher formularios com computer/form_input, use read_page para obter os refId atualizados (e1, e2...).',
+    '2. Antes de clicar ou preencher formularios com computer/form_input, use read_page para obter os refId atualizados (e1, e2...). Em paineis grandes ou densos, se truncated=true ou se nao encontrar o botao desejado, use read_page com `query` (ex: "URI", "OAuth", "Salvar") ou `interactiveOnly: true`, ou role a pagina (`computer` action=`scroll`) quando `canScrollDown=true`.',
     '3. DISCIPLINA DE ABAS (essencial para nao poluir o navegador): para navegar sequencialmente entre sites, reutilize a mesma aba com `navigate` em vez de abrir novas abas. So use `tabs_create` se precisar comparar paginas lado a lado (o grupo unico AGY Browser limita e reutiliza no maximo 3 abas automaticamente). Ao concluir a leitura de uma aba temporaria, feche-a com `tabs_close` e sempre use o `id` mais recente retornado em <tool_result>.',
     '4. Nunca invente resultados de paginas que voce nao leu. Aguarde o retorno em <tool_result>.',
     '5. Quando concluir a tarefa ou responder ao usuario sem precisar de mais ferramentas, responda em Markdown limpo e visualmente atraente sem <tool_call>:',

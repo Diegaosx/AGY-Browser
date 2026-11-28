@@ -602,7 +602,9 @@ export async function executeTool(
         result = await sendToTab(tab.id, {
           type: 'READ_PAGE',
           interactiveOnly: Boolean(rawArgs.interactiveOnly),
-          maxElements: Number(rawArgs.maxElements || 120)
+          inViewportOnly: Boolean(rawArgs.inViewportOnly),
+          query: typeof rawArgs.query === 'string' ? rawArgs.query.trim() : undefined,
+          maxElements: Number(rawArgs.maxElements || 220)
         });
         break;
       }

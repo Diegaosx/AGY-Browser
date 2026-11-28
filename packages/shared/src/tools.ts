@@ -73,14 +73,23 @@ export const AGY_TOOLS: ToolDefinition[] = [
   },
   {
     name: 'read_page',
-    description: 'Extrai arvore semantica compacta da pagina com ref_id estavel (e1, e2...) para elementos interativos, inputs, links e textos visiveis.',
+    description:
+      'Extrai arvore semantica compacta da pagina (incluindo Shadow DOM, iframes do mesmo dominio, modais, switches e botoes modernos) com ref_id estavel (e1, e2...) e coordenadas exatas.',
     risk: 'read',
     inputSchema: {
       type: 'object',
       properties: {
         tabId: { type: 'number', description: 'ID da aba (usa aba ativa se omitido).' },
         interactiveOnly: { type: 'boolean', description: 'Se true, retorna apenas elementos interativos.' },
-        maxElements: { type: 'number', description: 'Limite maximo de elementos retornados (padrao 120).' }
+        inViewportOnly: {
+          type: 'boolean',
+          description: 'Se true, retorna apenas elementos atualmente visiveis dentro da viewport.'
+        },
+        query: {
+          type: 'string',
+          description: 'Filtro textual opcional para localizar botoes, inputs ou secoes especificas (ex: "URI", "OAuth", "Salvar").'
+        },
+        maxElements: { type: 'number', description: 'Limite maximo de elementos retornados (padrao 220).' }
       }
     }
   },
