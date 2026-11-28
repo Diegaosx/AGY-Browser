@@ -9,7 +9,7 @@ import {
 import { connectBridge, disconnectBridge, isReconnectAlarm } from './bridge-client.js';
 import { detachDebugger, markDebuggerDetached } from './cdp-manager.js';
 import { getSessionState, getSettings, saveSettings, updateSessionState } from './storage.js';
-import { executeTool, rejectAllPendingApprovals, resolvePendingApproval } from './tool-executor.js';
+import { executeTool, rejectAllPendingApprovals, releaseTabState, resolvePendingApproval } from './tool-executor.js';
 
 // Abre o Side Panel automaticamente ao clicar no icone da extensao.
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch((err) => {
@@ -39,6 +39,7 @@ chrome.debugger.onDetach.addListener((source) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   markDebuggerDetached(tabId);
+  releaseTabState(tabId);
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {

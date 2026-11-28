@@ -14,7 +14,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test dist/policy.test.js dist/safety.test.js"
+    "test": "npm run build && node --test dist/policy.test.js dist/safety.test.js dist/tab-pool.test.js"
   },
   "devDependencies": {
     "typescript": "^5.7.2"

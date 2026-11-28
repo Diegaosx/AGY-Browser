@@ -26,27 +26,36 @@ export const AGY_TOOLS: ToolDefinition[] = [
   },
   {
     name: 'tabs_create',
-    description: 'Abre uma nova aba opcionalmente agrupada no grupo AGY Browser.',
+    description:
+      'Abre uma nova aba no grupo unico AGY Browser (maximo 3 abas no pool) ou reutiliza uma aba operaria existente quando reuse=true ou quando o pool atingir o limite.',
     risk: 'navigate',
     inputSchema: {
       type: 'object',
       properties: {
         url: { type: 'string', description: 'URL inicial (padrao about:blank).' },
         active: { type: 'boolean', description: 'Se deve focar a nova aba (padrao true).' },
-        group: { type: 'boolean', description: 'Se deve agrupar no Tab Group do agente (padrao true).' }
+        group: { type: 'boolean', description: 'Se deve agrupar no Tab Group unico do agente (padrao true).' },
+        reuse: {
+          type: 'boolean',
+          description: 'Se true, navega reutilizando uma aba operaria existente em vez de abrir mais uma.'
+        }
       }
     }
   },
   {
     name: 'tabs_close',
-    description: 'Fecha uma ou mais abas pelo tabId.',
+    description: 'Fecha uma ou mais abas pelo tabId ou lista tabIds.',
     risk: 'interact',
     inputSchema: {
       type: 'object',
       properties: {
-        tabId: { type: 'number', description: 'ID da aba a fechar.' }
-      },
-      required: ['tabId']
+        tabId: { type: 'number', description: 'ID da aba a fechar.' },
+        tabIds: {
+          type: 'array',
+          items: { type: 'number' },
+          description: 'Lista opcional de tabIds para fechar em lote.'
+        }
+      }
     }
   },
   {
