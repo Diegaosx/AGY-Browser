@@ -20,14 +20,33 @@ export interface ChatMessage {
   content: string;
 }
 
+export interface ResponseSource {
+  title: string;
+  url: string;
+  hostname: string;
+}
+
+export interface ResponseMeta {
+  modelId: string;
+  modelLabel: string;
+  durationMs: number;
+  toolsUsed: string[];
+  sources: ResponseSource[];
+}
+
 export interface AgentStepCallbacks {
   onPhaseChange?: (phase: string) => void;
   onStreamPreview?: (partialText: string) => void;
-  onStepText: (text: string) => void;
+  onStepText: (text: string, meta?: ResponseMeta) => void;
   onToolStart: (tool: string, args: Record<string, unknown>) => void;
   onToolResult: (tool: string, ok: boolean, summary: string) => void;
   executeTool: (tool: string, args: Record<string, unknown>) => Promise<unknown>;
   signal: AbortSignal;
+}
+
+export function getModelDisplayName(modelId: string): string {
+  const found = BUILTIN_PAINEL_MODELS.find((m) => m.id === modelId);
+  return found?.label || modelId || 'Hydrogen Medium';
 }
 
 export function normalizeBaseUrl(rawUrl: string): string {
@@ -307,6 +326,82 @@ function buildPayloadMessages(history: ChatMessage[]): ChatMessage[] {
   });
 }
 
+function extractSourceFromResult(result: unknown): ResponseSource | null {
+  if (!result || typeof result !== 'object') return null;
+  const obj = result as Record<string, unknown>;
+  const rawUrl = typeof obj.url === 'string' ? obj.url.trim() : '';
+  if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    const title = typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : parsed.hostname;
+    return { title, url: rawUrl, hostname: parsed.hostname };
+  } catch {
+    return null;
+  }
+}
+
+export async function sendExtensionFeedback(
+  config: PainelAgyConfig,
+  payload: {
+    rating: 'like' | 'dislike';
+    modelId: string;
+    promptText: string;
+    responseText: string;
+    reason?: string;
+  }
+): Promise<{ synced: boolean; status?: number }> {
+  const token = config.apiToken.trim();
+  if (!token) return { synced: false };
+
+  try {
+    const res = await fetch(`${normalizeBaseUrl(config.baseUrl)}/api/v1/extension/feedback`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': token,
+        Authorization: `Bearer ${token}`
+      },
+      body: JSON.stringify(payload)
+    });
+    return { synced: res.ok, status: res.status };
+  } catch {
+    return { synced: false };
+  }
+}
+
+export async function sendLegalReport(
+  config: PainelAgyConfig,
+  payload: {
+    category: string;
+    targetUrl: string;
+    description: string;
+    promptText: string;
+    responseText: string;
+    modelId: string;
+  }
+): Promise<{ synced: boolean; protocolId: string; status?: number }> {
+  const protocolId = `AGY-LEG-${Date.now().toString(36).toUpperCase()}`;
+  const token = config.apiToken.trim();
+  if (!token) {
+    return { synced: false, protocolId };
+  }
+
+  try {
+    const res = await fetch(`${normalizeBaseUrl(config.baseUrl)}/api/v1/extension/legal-report`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': token,
+        Authorization: `Bearer ${token}`
+      },
+      body: JSON.stringify({ ...payload, protocolId })
+    });
+    return { synced: res.ok, protocolId, status: res.status };
+  } catch {
+    return { synced: false, protocolId };
+  }
+}
+
 export async function runPainelAgyAgentLoop(
   config: PainelAgyConfig,
   userPrompt: string,
@@ -314,6 +409,11 @@ export async function runPainelAgyAgentLoop(
   history: ChatMessage[] = [],
   maxSteps = 14
 ): Promise<string> {
+  const turnStartedAt = Date.now();
+  const modelId = config.selectedModel || 'gemini-4-hydrogen-medium';
+  const toolsUsed: string[] = [];
+  const sourcesMap = new Map<string, ResponseSource>();
+
   const historyStartLen = history.length;
   if (history.length === 0) {
     history.push({ role: 'system', content: buildAgentSystemPrompt() });
@@ -342,7 +442,13 @@ export async function runPainelAgyAgentLoop(
         const cleanFinal = assistantText.trim() || 'Tarefa concluida.';
         history.push({ role: 'assistant', content: cleanFinal });
         producedAssistantStep = true;
-        callbacks.onStepText(cleanFinal);
+        callbacks.onStepText(cleanFinal, {
+          modelId,
+          modelLabel: getModelDisplayName(modelId),
+          durationMs: Date.now() - turnStartedAt,
+          toolsUsed: [...toolsUsed],
+          sources: Array.from(sourcesMap.values())
+        });
         return cleanFinal;
       }
 
@@ -353,11 +459,16 @@ export async function runPainelAgyAgentLoop(
 
       history.push({ role: 'assistant', content: assistantText });
       producedAssistantStep = true;
+      toolsUsed.push(call.tool);
       callbacks.onPhaseChange?.(`Executando ${call.tool}...`);
       callbacks.onToolStart(call.tool, call.args);
 
       try {
         const result = await callbacks.executeTool(call.tool, call.args);
+        const src = extractSourceFromResult(result);
+        if (src) {
+          sourcesMap.set(src.url, src);
+        }
         const obs = compactObservation(result);
         callbacks.onToolResult(call.tool, true, obs);
         history.push({

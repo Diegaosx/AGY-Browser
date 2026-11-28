@@ -12,7 +12,10 @@ import {
   BUILTIN_PAINEL_MODELS,
   fetchPainelModels,
   runPainelAgyAgentLoop,
-  type ChatMessage
+  sendExtensionFeedback,
+  sendLegalReport,
+  type ChatMessage,
+  type ResponseMeta
 } from './painel-agy-client.js';
 import { renderMarkdownToElement } from './markdown.js';
 
@@ -24,6 +27,10 @@ interface UiChatItem {
   args?: Record<string, unknown>;
   toolOk?: boolean;
   toolResult?: string;
+  promptText?: string;
+  meta?: ResponseMeta;
+  rating?: 'like' | 'dislike' | null;
+  llmHistoryBeforeLen?: number;
 }
 
 interface SavedConversation {
@@ -47,6 +54,8 @@ let activeConversationId: string = crypto.randomUUID();
 let uiItems: UiChatItem[] = [];
 let conversationHistory: ChatMessage[] = [];
 let savedConversations: SavedConversation[] = [];
+let activeMenuResponseItem: UiChatItem | null = null;
+let activeLegalContextItem: UiChatItem | null = null;
 
 function el<T extends Element = HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -90,20 +99,22 @@ async function persistActiveConversation(): Promise<void> {
   renderMenuConversations();
 }
 
-function showView(view: 'chat' | 'painel' | 'policy' | 'bridge' | 'audit'): void {
+function showView(view: 'chat' | 'painel' | 'policy' | 'bridge' | 'audit' | 'details' | 'legal'): void {
   const titles: Record<typeof view, string> = {
     chat: 'AGY Browser',
     painel: 'Conexao Painel AGY',
     policy: 'Politicas por Dominio',
     bridge: 'Ponte MCP Hibrida',
-    audit: 'Auditoria da Sessao'
+    audit: 'Auditoria da Sessao',
+    details: 'Detalhes da Resposta',
+    legal: 'Informar Problema Juridico'
   };
 
   el<HTMLSpanElement>('topbar-title').textContent = titles[view];
   el<HTMLButtonElement>('btn-back-chat').classList.toggle('hidden', view === 'chat');
   el<HTMLElement>('view-chat').classList.toggle('hidden', view !== 'chat');
 
-  (['painel', 'policy', 'bridge', 'audit'] as const).forEach((name) => {
+  (['painel', 'policy', 'bridge', 'audit', 'details', 'legal'] as const).forEach((name) => {
     el<HTMLElement>(`view-${name}`).classList.toggle('hidden', view !== name);
   });
 
@@ -147,14 +158,252 @@ function updateSendButtonState(): void {
   }
 }
 
+function makeSvgIcon(pathMarkup: string): SVGSVGElement {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', '15');
+  svg.setAttribute('height', '15');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.8');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.innerHTML = pathMarkup;
+  return svg;
+}
+
+function closeResponseMenu(): void {
+  el<HTMLElement>('response-menu-backdrop').classList.add('hidden');
+  el<HTMLElement>('response-menu-popover').classList.add('hidden');
+  activeMenuResponseItem = null;
+}
+
+function openResponseMenu(anchor: HTMLElement, item: UiChatItem): void {
+  activeMenuResponseItem = item;
+  const popover = el<HTMLElement>('response-menu-popover');
+  const backdrop = el<HTMLElement>('response-menu-backdrop');
+  backdrop.classList.remove('hidden');
+  popover.classList.remove('hidden');
+
+  const rect = anchor.getBoundingClientRect();
+  const popRect = popover.getBoundingClientRect();
+  const top = Math.min(rect.bottom + 6, window.innerHeight - popRect.height - 12);
+  const left = Math.max(12, Math.min(rect.left - 80, window.innerWidth - popRect.width - 12));
+  popover.style.top = `${Math.max(12, top)}px`;
+  popover.style.left = `${left}px`;
+}
+
+function openResponseDetailsView(item: UiChatItem): void {
+  const meta = item.meta;
+  el<HTMLDivElement>('details-model').textContent = `Usou ${meta?.modelLabel || currentSettings.painelAgy.selectedModel}`;
+  el<HTMLDivElement>('details-duration').textContent = meta?.durationMs
+    ? `Tempo de resposta: ${(meta.durationMs / 1000).toFixed(1)}s`
+    : 'Tempo de resposta: nao registrado';
+  el<HTMLDivElement>('details-tools').textContent =
+    meta?.toolsUsed && meta.toolsUsed.length
+      ? `Ferramentas acionadas: ${meta.toolsUsed.join(', ')}`
+      : 'Ferramentas acionadas: nenhuma';
+
+  const list = el<HTMLUListElement>('details-sources-list');
+  list.innerHTML = '';
+  const sources = meta?.sources || [];
+  if (!sources.length) {
+    const empty = document.createElement('li');
+    empty.className = 'muted';
+    empty.textContent = 'Nenhuma pagina externa consultada nesta resposta.';
+    list.appendChild(empty);
+  } else {
+    for (const src of sources) {
+      const li = document.createElement('li');
+      li.className = 'source-item';
+      const domain = document.createElement('span');
+      domain.className = 'muted';
+      domain.textContent = src.hostname;
+      const link = document.createElement('a');
+      link.href = src.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = src.title || src.url;
+      li.appendChild(domain);
+      li.appendChild(link);
+      list.appendChild(li);
+    }
+  }
+  showView('details');
+}
+
+function openLegalReportView(item: UiChatItem): void {
+  activeLegalContextItem = item;
+  const firstSourceUrl = item.meta?.sources?.[0]?.url || activeTabMeta?.url || '';
+  el<HTMLInputElement>('legal-url').value = firstSourceUrl;
+  el<HTMLTextAreaElement>('legal-description').value = '';
+  el<HTMLTextAreaElement>('legal-snippet').value = (item.text || '').slice(0, 800);
+  el<HTMLDivElement>('legal-feedback').textContent = '';
+  showView('legal');
+}
+
+function rebuildFeedFromItems(): void {
+  const feed = el<HTMLDivElement>('chat-feed');
+  feed.innerHTML = '';
+
+  for (const item of uiItems) {
+    if (item.kind === 'tool' && item.tool) {
+      renderToolCardElement(item.tool, item.args || {}, {
+        ok: item.toolOk !== false,
+        rawResult: item.toolResult || ''
+      });
+    } else if (item.kind !== 'tool' && item.text) {
+      appendChatMessage(item.kind, item.text, Boolean(item.isError), false, item);
+    }
+  }
+  syncHeroVsFeed();
+}
+
+async function regenerateResponseFromItem(item: UiChatItem): Promise<void> {
+  if (activeAbortController || !item.promptText) return;
+  const idx = uiItems.indexOf(item);
+  if (idx === -1) return;
+
+  // Encontra a mensagem do usuario imediatamente anterior ao turno desta resposta.
+  let userStartIdx = idx;
+  for (let i = idx - 1; i >= 0; i--) {
+    if (uiItems[i].kind === 'user') {
+      userStartIdx = i;
+      break;
+    }
+  }
+
+  uiItems = uiItems.slice(0, userStartIdx);
+  if (typeof item.llmHistoryBeforeLen === 'number') {
+    conversationHistory.length = Math.min(conversationHistory.length, item.llmHistoryBeforeLen);
+  }
+  rebuildFeedFromItems();
+  await handleSendPrompt(item.promptText);
+}
+
+function createResponseActionBar(item: UiChatItem): HTMLElement {
+  const container = document.createElement('div');
+  container.className = 'msg-assistant-wrap';
+
+  const bar = document.createElement('div');
+  bar.className = 'response-actions';
+
+  const btnLike = document.createElement('button');
+  btnLike.type = 'button';
+  btnLike.className = `resp-action-btn${item.rating === 'like' ? ' active-like' : ''}`;
+  btnLike.title = 'Gostei da resposta';
+  btnLike.appendChild(
+    makeSvgIcon(
+      '<path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/>'
+    )
+  );
+
+  const btnDislike = document.createElement('button');
+  btnDislike.type = 'button';
+  btnDislike.className = `resp-action-btn${item.rating === 'dislike' ? ' active-dislike' : ''}`;
+  btnDislike.title = 'Nao gostei da resposta';
+  btnDislike.appendChild(
+    makeSvgIcon(
+      '<path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/>'
+    )
+  );
+
+  const handleRating = async (rating: 'like' | 'dislike') => {
+    item.rating = item.rating === rating ? null : rating;
+    btnLike.classList.toggle('active-like', item.rating === 'like');
+    btnDislike.classList.toggle('active-dislike', item.rating === 'dislike');
+    await persistActiveConversation();
+    if (item.rating) {
+      void sendExtensionFeedback(currentSettings.painelAgy, {
+        rating: item.rating,
+        modelId: item.meta?.modelId || currentSettings.painelAgy.selectedModel,
+        promptText: item.promptText || '',
+        responseText: item.text || ''
+      });
+    }
+  };
+  btnLike.addEventListener('click', () => void handleRating('like'));
+  btnDislike.addEventListener('click', () => void handleRating('dislike'));
+
+  const btnRetry = document.createElement('button');
+  btnRetry.type = 'button';
+  btnRetry.className = 'resp-action-btn';
+  btnRetry.title = 'Refazer resposta';
+  btnRetry.appendChild(
+    makeSvgIcon('<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>')
+  );
+  btnRetry.addEventListener('click', () => void regenerateResponseFromItem(item));
+
+  const btnCopy = document.createElement('button');
+  btnCopy.type = 'button';
+  btnCopy.className = 'resp-action-btn';
+  btnCopy.title = 'Copiar resposta';
+  const copySvg = '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>';
+  const checkSvg = '<path d="M20 6 9 17l-5-5"/>';
+  btnCopy.appendChild(makeSvgIcon(copySvg));
+  btnCopy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(item.text || '');
+      btnCopy.classList.add('active-copied');
+      btnCopy.innerHTML = '';
+      btnCopy.appendChild(makeSvgIcon(checkSvg));
+      window.setTimeout(() => {
+        btnCopy.classList.remove('active-copied');
+        btnCopy.innerHTML = '';
+        btnCopy.appendChild(makeSvgIcon(copySvg));
+      }, 1500);
+    } catch {
+      // ignore
+    }
+  });
+
+  const btnMore = document.createElement('button');
+  btnMore.type = 'button';
+  btnMore.className = 'resp-action-btn';
+  btnMore.title = 'Mais opcoes';
+  btnMore.appendChild(
+    makeSvgIcon('<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>')
+  );
+  btnMore.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openResponseMenu(btnMore, item);
+  });
+
+  bar.appendChild(btnLike);
+  bar.appendChild(btnDislike);
+  bar.appendChild(btnRetry);
+  bar.appendChild(btnCopy);
+  bar.appendChild(btnMore);
+
+  const sourcesCount = item.meta?.sources?.length || 0;
+  if (sourcesCount > 0) {
+    const sourcesBtn = document.createElement('button');
+    sourcesBtn.type = 'button';
+    sourcesBtn.className = 'sources-chip';
+    sourcesBtn.textContent = `Fontes (${sourcesCount})`;
+    sourcesBtn.addEventListener('click', () => openResponseDetailsView(item));
+    bar.appendChild(sourcesBtn);
+  }
+
+  const disclaimer = document.createElement('div');
+  disclaimer.className = 'ai-disclaimer';
+  disclaimer.textContent = 'O AGY Browser e uma IA e pode cometer erros.';
+
+  container.appendChild(bar);
+  container.appendChild(disclaimer);
+  return container;
+}
+
 function appendChatMessage(
   kind: 'user' | 'assistant' | 'system',
   text: string,
   isError = false,
-  record = true
-): void {
+  record = true,
+  existingItem?: UiChatItem
+): UiChatItem {
+  const item: UiChatItem = existingItem || { kind, text, isError };
   if (record) {
-    uiItems.push({ kind, text, isError });
+    uiItems.push(item);
     syncHeroVsFeed();
   }
 
@@ -163,11 +412,15 @@ function appendChatMessage(
   div.className = `msg msg-${kind}${isError ? ' err' : ''}`;
   if (kind === 'assistant') {
     div.appendChild(renderMarkdownToElement(text));
+    if (item.meta || existingItem) {
+      div.appendChild(createResponseActionBar(item));
+    }
   } else {
     div.textContent = text;
   }
   feed.appendChild(div);
   feed.scrollTop = feed.scrollHeight;
+  return item;
 }
 
 function describeToolAction(tool: string, args: Record<string, unknown>): string {
@@ -501,22 +754,7 @@ function loadConversation(conv: SavedConversation): void {
   activeConversationId = conv.id;
   uiItems = conv.uiItems.map((x) => ({ ...x }));
   conversationHistory = conv.llmHistory.map((m) => ({ ...m }));
-
-  const feed = el<HTMLDivElement>('chat-feed');
-  feed.innerHTML = '';
-
-  for (const item of uiItems) {
-    if (item.kind === 'tool' && item.tool) {
-      renderToolCardElement(item.tool, item.args || {}, {
-        ok: item.toolOk !== false,
-        rawResult: item.toolResult || ''
-      });
-    } else if (item.kind !== 'tool' && item.text) {
-      appendChatMessage(item.kind, item.text, Boolean(item.isError), false);
-    }
-  }
-
-  syncHeroVsFeed();
+  rebuildFeedFromItems();
   showView('chat');
   closeMenu();
 }
@@ -601,6 +839,7 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
   updateSendButtonState();
   await sendBg({ type: 'SET_AGENT_RUNNING', running: true }).catch(() => {});
 
+  const historyLenBeforeTurn = conversationHistory.length;
   const activity = createLiveActivityIndicator('Conectando ao Antigravity...');
   let activeToolIndex = -1;
   let activeToolCard: ReturnType<typeof renderToolCardElement> | null = null;
@@ -613,8 +852,15 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
         signal: activeAbortController.signal,
         onPhaseChange: (phase) => activity.setPhase(phase),
         onStreamPreview: (partial) => activity.setPreview(partial),
-        onStepText: (text) => {
-          appendChatMessage('assistant', text);
+        onStepText: (text, meta) => {
+          appendChatMessage('assistant', text, false, true, {
+            kind: 'assistant',
+            text,
+            promptText: rawPrompt,
+            meta,
+            rating: null,
+            llmHistoryBeforeLen: historyLenBeforeTurn
+          });
         },
         onToolStart: (tool, args) => {
           uiItems.push({ kind: 'tool', tool, args });
@@ -696,6 +942,86 @@ function bindEvents(): void {
   el<HTMLButtonElement>('menu-back-from-settings').addEventListener('click', () => {
     el<HTMLElement>('menu-view-settings').classList.add('hidden');
     el<HTMLElement>('menu-view-main').classList.remove('hidden');
+  });
+
+  // Popover de acoes por resposta (...)
+  el<HTMLElement>('response-menu-backdrop').addEventListener('click', closeResponseMenu);
+  el<HTMLButtonElement>('resp-menu-docs').addEventListener('click', async () => {
+    const item = activeMenuResponseItem;
+    closeResponseMenu();
+    if (!item?.text) return;
+    await navigator.clipboard.writeText(item.text).catch(() => {});
+    await chrome.tabs.create({ url: 'https://docs.google.com/document/create', active: true });
+    appendChatMessage('system', 'Texto copiado para a area de transferencia. Cole no novo documento aberto.', false, false);
+  });
+
+  el<HTMLButtonElement>('resp-menu-gmail').addEventListener('click', async () => {
+    const item = activeMenuResponseItem;
+    closeResponseMenu();
+    if (!item?.text) return;
+    await navigator.clipboard.writeText(item.text).catch(() => {});
+    const subject = encodeURIComponent((item.promptText || 'Rascunho AGY Browser').slice(0, 80));
+    const body = encodeURIComponent(item.text.slice(0, 1800));
+    await chrome.tabs.create({
+      url: `https://mail.google.com/mail/?view=cm&fs=1&su=${subject}&body=${body}`,
+      active: true
+    });
+  });
+
+  el<HTMLButtonElement>('resp-menu-legal').addEventListener('click', () => {
+    const item = activeMenuResponseItem;
+    closeResponseMenu();
+    if (item) openLegalReportView(item);
+  });
+
+  el<HTMLButtonElement>('resp-menu-details').addEventListener('click', () => {
+    const item = activeMenuResponseItem;
+    closeResponseMenu();
+    if (item) openResponseDetailsView(item);
+  });
+
+  el<HTMLButtonElement>('btn-submit-legal').addEventListener('click', async () => {
+    const feedback = el<HTMLDivElement>('legal-feedback');
+    const description = el<HTMLTextAreaElement>('legal-description').value.trim();
+    if (!description) {
+      feedback.textContent = 'Descreva o problema juridico antes de enviar.';
+      return;
+    }
+
+    feedback.textContent = 'Enviando relato...';
+    const category = el<HTMLSelectElement>('legal-category').value;
+    const targetUrl = el<HTMLInputElement>('legal-url').value.trim();
+    const snippet = el<HTMLTextAreaElement>('legal-snippet').value;
+
+    const result = await sendLegalReport(currentSettings.painelAgy, {
+      category,
+      targetUrl,
+      description,
+      promptText: activeLegalContextItem?.promptText || '',
+      responseText: snippet,
+      modelId: activeLegalContextItem?.meta?.modelId || currentSettings.painelAgy.selectedModel
+    });
+
+    // Salva copia local de protocolo no navegador.
+    const stored = await chrome.storage.local.get('agy_legal_reports_v1');
+    const existing = Array.isArray(stored.agy_legal_reports_v1) ? stored.agy_legal_reports_v1 : [];
+    await chrome.storage.local.set({
+      agy_legal_reports_v1: [
+        {
+          protocolId: result.protocolId,
+          category,
+          targetUrl,
+          description,
+          createdAt: Date.now(),
+          synced: result.synced
+        },
+        ...existing
+      ].slice(0, 50)
+    });
+
+    feedback.textContent = result.synced
+      ? `Relato enviado ao Painel AGY. Protocolo: ${result.protocolId}`
+      : `Relato registrado localmente (Protocolo: ${result.protocolId}). Conecte/atualize o Painel AGY para sincronizar com o admin.`;
   });
 
   document.querySelectorAll<HTMLButtonElement>('[data-open-view]').forEach((btn) => {

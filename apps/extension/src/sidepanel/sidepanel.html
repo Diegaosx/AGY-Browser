@@ -309,6 +309,89 @@
     </div>
   </section>
 
+  <!-- Sub-view Detalhes da Resposta e Fontes -->
+  <section id="view-details" class="sub-view hidden">
+    <div class="card">
+      <h3>Detalhes da Resposta</h3>
+      <div id="details-model" class="details-row"></div>
+      <div id="details-duration" class="details-row muted"></div>
+      <div id="details-tools" class="details-row muted"></div>
+    </div>
+    <div class="card">
+      <h3>Fontes Consultadas</h3>
+      <ul id="details-sources-list" class="list"></ul>
+    </div>
+  </section>
+
+  <!-- Sub-view Informar Problema Juridico -->
+  <section id="view-legal" class="sub-view hidden">
+    <div class="card">
+      <h3>Informar Problema Juridico</h3>
+      <p class="muted">
+        Envie um relato de conteudo improprio, violacao de direitos ou incidente para a equipe de conformidade do Painel AGY.
+      </p>
+      <label class="field">
+        <span>Categoria</span>
+        <select id="legal-category">
+          <option value="direitos_autorais">Direitos autorais / Propriedade intelectual</option>
+          <option value="dados_pessoais">Dados pessoais / Privacidade (LGPD)</option>
+          <option value="seguranca_indevida">Seguranca / Acao indevida</option>
+          <option value="conteudo_ilegal">Conteudo ilegal ou ofensivo</option>
+          <option value="outro">Outro problema juridico</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>URL Envolvida (opcional)</span>
+        <input id="legal-url" type="text" placeholder="https://..." />
+      </label>
+      <label class="field">
+        <span>Descricao do Problema</span>
+        <textarea id="legal-description" rows="4" placeholder="Descreva o ocorrido com detalhes..."></textarea>
+      </label>
+      <label class="field">
+        <span>Trecho da Resposta Anexado</span>
+        <textarea id="legal-snippet" rows="3" readonly></textarea>
+      </label>
+      <div class="row-actions">
+        <button id="btn-submit-legal" class="btn btn-primary btn-sm" type="button">Enviar Relato</button>
+      </div>
+      <div id="legal-feedback" class="feedback muted"></div>
+    </div>
+  </section>
+
+  <!-- Menu Flutuante de Acoes da Resposta (...) -->
+  <div id="response-menu-backdrop" class="menu-backdrop hidden"></div>
+  <aside id="response-menu-popover" class="response-menu-popover hidden" role="menu">
+    <button id="resp-menu-docs" class="menu-item" type="button">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+        <path d="M14 2v6h6M16 13H8M16 17H8M10 9H8" />
+      </svg>
+      <span>Rascunho no Docs</span>
+    </button>
+    <button id="resp-menu-gmail" class="menu-item" type="button">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
+        <rect x="3" y="5" width="18" height="14" rx="2" />
+        <path d="M3 7l9 6 9-6" />
+      </svg>
+      <span>Criar rascunho no Gmail</span>
+    </button>
+    <button id="resp-menu-legal" class="menu-item" type="button">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
+        <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" />
+        <path d="M4 22v-7" />
+      </svg>
+      <span>Informar problema juridico</span>
+    </button>
+    <button id="resp-menu-details" class="menu-item" type="button">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 16v-4M12 8h.01" />
+      </svg>
+      <span>Ver detalhes da resposta</span>
+    </button>
+  </aside>
+
   <script type="module" src="sidepanel.js"></script>
 </body>
 </html>
