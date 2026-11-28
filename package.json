@@ -1,0 +1,20 @@
+{
+  "name": "agy-browser",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AGY Browser - Extensao Chrome Manifest V3 com ponte MCP hibrida e integracao nativa com o Painel AGY",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=@agy-browser/shared && npm run build --workspace=@agy-browser/mcp-server && npm run build --workspace=@agy-browser/extension",
+    "typecheck": "npm run typecheck --workspace=@agy-browser/shared && npm run typecheck --workspace=@agy-browser/mcp-server && npm run typecheck --workspace=@agy-browser/extension",
+    "test": "npm test --workspace=@agy-browser/shared"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.2"
+  }
+}

@@ -1,9 +1,41 @@
 # AGY Browser
 
-Extensão Chrome (Manifest V3) com servidor MCP local para automação assistida e autônoma de navegador por agentes de inteligência artificial.
+Extensao Chrome (Manifest V3) com Side Panel integrado ao **Painel AGY** (Antigravity) e ponte **MCP hibrida** (WebSocket local autenticado + suporte a Native Messaging) via Chrome DevTools Protocol (`chrome.debugger`).
 
-## Arquitetura Planejada
+## Estrutura do Monorepo
 
-- **Extensão Chrome (MV3)**: Service Worker resiliente, Chrome DevTools Protocol (`chrome.debugger`), Content Scripts para leitura semântica da página e Side Panel nativo para acompanhamento, aprovações e controle de permissões por domínio.
-- **Servidor MCP Local**: Ponte segura entre clientes MCP (CLIs, IDEs e agentes) e a extensão rodando no navegador do usuário.
-- **Contratos Compartilhados**: Schemas tipados para ferramentas de navegação, leitura de página, interação (`computer` e `form_input`), console, requisições de rede e execução controlada.
+- `packages/shared`: Schemas de ferramentas MCP (`AGY_TOOLS`), engine de politica por dominio (`allow` / `ask` / `block`) e contratos RPC.
+- `packages/mcp-server`: Servidor MCP (`stdio`) com daemon WebSocket local em `127.0.0.1:17345`, token de pareamento automatico e adaptador Native Messaging.
+- `apps/extension`: Extensao Chrome Manifest V3 com Service Worker resiliente, CDP Manager, Content Script de leitura semantica e Side Panel com loop de agente conectado ao Painel AGY.
+
+## Como Construir e Testar
+
+```bash
+npm install
+npm run build
+npm run typecheck
+npm test
+```
+
+## Como Carregar no Chrome
+
+1. Abra `chrome://extensions` e ative o **Modo do desenvolvedor**.
+2. Clique em **Carregar sem compactacao** e selecione a pasta `apps/extension/dist`.
+3. Clique no icone do **AGY Browser** na barra do Chrome para abrir o **Side Panel**.
+4. Na aba **Painel AGY**, informe a URL do painel, cole o token de API do usuario (`agy_ide_...` ou `mcp_...`) e clique em **Testar e Carregar Modelos** e depois **Salvar Credenciais**.
+
+## Como Conectar Clientes MCP Externos (Opcional - Modo Hibrido)
+
+Inicie o servidor MCP local (ou configure no seu cliente MCP via `stdio`):
+
+```bash
+node packages/mcp-server/dist/index.js
+```
+
+Para consultar o token de pareamento salvo localmente:
+
+```bash
+node packages/mcp-server/dist/index.js --show-token
+```
+
+Cole o token na aba **Politicas & Ponte** do Side Panel e clique em **Salvar Ponte**.

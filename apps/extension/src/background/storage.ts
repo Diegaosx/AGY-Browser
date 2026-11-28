@@ -1,0 +1,80 @@
+import {
+  DEFAULT_BRIDGE_CONFIG,
+  DEFAULT_PAINEL_AGY_CONFIG,
+  DEFAULT_SECURITY_POLICY,
+  type AuditEntry,
+  type ExtensionSettings,
+  type RuntimeSessionState
+} from '@agy-browser/shared';
+
+const SETTINGS_KEY = 'agy_settings_v1';
+const SESSION_KEY = 'agy_session_v1';
+const MAX_AUDIT_ENTRIES = 80;
+
+export const DEFAULT_SETTINGS: ExtensionSettings = {
+  painelAgy: { ...DEFAULT_PAINEL_AGY_CONFIG },
+  bridge: { ...DEFAULT_BRIDGE_CONFIG },
+  policy: {
+    mode: DEFAULT_SECURITY_POLICY.mode,
+    rules: [...DEFAULT_SECURITY_POLICY.rules]
+  }
+};
+
+export const DEFAULT_SESSION: RuntimeSessionState = {
+  bridgeConnected: false,
+  bridgeTransport: 'disconnected',
+  agentRunning: false,
+  pendingApproval: null,
+  auditLog: [],
+  tabGroupId: null
+};
+
+export async function getSettings(): Promise<ExtensionSettings> {
+  const result = await chrome.storage.local.get(SETTINGS_KEY);
+  const raw = result[SETTINGS_KEY] as Partial<ExtensionSettings> | undefined;
+  return {
+    painelAgy: { ...DEFAULT_SETTINGS.painelAgy, ...(raw?.painelAgy || {}) },
+    bridge: { ...DEFAULT_SETTINGS.bridge, ...(raw?.bridge || {}) },
+    policy: {
+      mode: raw?.policy?.mode || DEFAULT_SETTINGS.policy.mode,
+      rules: Array.isArray(raw?.policy?.rules) ? raw.policy.rules : [...DEFAULT_SETTINGS.policy.rules]
+    }
+  };
+}
+
+export async function saveSettings(partial: Partial<ExtensionSettings>): Promise<ExtensionSettings> {
+  const current = await getSettings();
+  const next: ExtensionSettings = {
+    painelAgy: { ...current.painelAgy, ...(partial.painelAgy || {}) },
+    bridge: { ...current.bridge, ...(partial.bridge || {}) },
+    policy: partial.policy ? { ...current.policy, ...partial.policy } : current.policy
+  };
+  await chrome.storage.local.set({ [SETTINGS_KEY]: next });
+  return next;
+}
+
+export async function getSessionState(): Promise<RuntimeSessionState> {
+  const result = await chrome.storage.session.get(SESSION_KEY);
+  const raw = result[SESSION_KEY] as Partial<RuntimeSessionState> | undefined;
+  return {
+    ...DEFAULT_SESSION,
+    ...(raw || {}),
+    auditLog: Array.isArray(raw?.auditLog) ? raw.auditLog : []
+  };
+}
+
+export async function updateSessionState(
+  updater: Partial<RuntimeSessionState> | ((prev: RuntimeSessionState) => RuntimeSessionState)
+): Promise<RuntimeSessionState> {
+  const prev = await getSessionState();
+  const next = typeof updater === 'function' ? updater(prev) : { ...prev, ...updater };
+  await chrome.storage.session.set({ [SESSION_KEY]: next });
+  return next;
+}
+
+export async function appendAuditEntry(entry: AuditEntry): Promise<RuntimeSessionState> {
+  return updateSessionState((prev) => ({
+    ...prev,
+    auditLog: [entry, ...prev.auditLog].slice(0, MAX_AUDIT_ENTRIES)
+  }));
+}

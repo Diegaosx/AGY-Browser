@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AGY Browser</title>
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-title">AGY Browser</span>
+      <span id="bridge-status" class="pill pill-off">MCP Offline</span>
+    </div>
+    <div class="topbar-actions">
+      <span id="mode-badge" class="pill pill-mode">Assistido</span>
+      <button id="btn-stop" class="btn btn-danger btn-sm" type="button">Stop</button>
+    </div>
+  </header>
+
+  <section id="approval-banner" class="approval-banner hidden" aria-live="polite">
+    <div class="approval-title">Aprovacao Necessaria</div>
+    <div id="approval-summary" class="approval-summary"></div>
+    <pre id="approval-args" class="approval-args"></pre>
+    <div class="approval-actions">
+      <button id="btn-approve-once" class="btn btn-primary btn-sm" type="button">Aprovar 1x</button>
+      <button id="btn-allow-domain" class="btn btn-secondary btn-sm" type="button">Permitir Site</button>
+      <button id="btn-deny" class="btn btn-danger btn-sm" type="button">Recusar</button>
+    </div>
+  </section>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="agent" type="button">Agente</button>
+    <button class="tab" data-tab="policy" type="button">Politicas &amp; Ponte</button>
+    <button class="tab" data-tab="painel" type="button">Painel AGY</button>
+  </nav>
+
+  <main class="panels">
+    <section id="tab-agent" class="panel active">
+      <div id="chat-feed" class="chat-feed">
+        <div class="msg msg-system">
+          Conecte seu token na aba Painel AGY para rodar tarefas diretamente com o Antigravity, ou utilize o servidor MCP local na aba Politicas &amp; Ponte.
+        </div>
+      </div>
+
+      <div class="composer">
+        <div class="composer-meta">
+          <span id="active-model-label" class="muted">Modelo: gemini-3.8-flash</span>
+          <button id="btn-clear-chat" class="link-btn" type="button">Limpar conversa</button>
+        </div>
+        <div class="composer-row">
+          <textarea id="prompt-input" rows="2" placeholder="Descreva o que o AGY Browser deve fazer nesta aba..."></textarea>
+          <button id="btn-send" class="btn btn-primary" type="button">Enviar</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-policy" class="panel">
+      <div class="card">
+        <h3>Modo de Autonomia</h3>
+        <select id="policy-mode">
+          <option value="assisted">Assistido (solicita aprovacao fora da allowlist)</option>
+          <option value="readonly">Somente Leitura (bloqueia cliques, forms e navegacao)</option>
+          <option value="autonomous">Autonomo (executa automaticamente salvo bloqueados)</option>
+        </select>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>Regras por Dominio</h3>
+          <button id="btn-add-current-host" class="btn btn-secondary btn-sm" type="button">Usar aba atual</button>
+        </div>
+        <div class="rule-form">
+          <input id="rule-pattern" type="text" placeholder="ex: github.com ou *.empresa.com" />
+          <select id="rule-action">
+            <option value="allow">Permitir</option>
+            <option value="ask">Perguntar</option>
+            <option value="block">Bloquear</option>
+          </select>
+          <button id="btn-add-rule" class="btn btn-primary btn-sm" type="button">Adicionar</button>
+        </div>
+        <ul id="rules-list" class="list"></ul>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>Ponte MCP Hibrida</h3>
+          <button id="btn-toggle-bridge" class="btn btn-secondary btn-sm" type="button">Reconectar</button>
+        </div>
+        <label class="field">
+          <span>Transporte</span>
+          <select id="bridge-transport">
+            <option value="hybrid">Hibrido (WebSocket Local + Native Fallback)</option>
+            <option value="websocket">WebSocket Local</option>
+            <option value="native">Native Messaging</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>WebSocket URL</span>
+          <input id="bridge-ws-url" type="text" placeholder="ws://127.0.0.1:17345" />
+        </label>
+        <label class="field">
+          <span>Token de Pareamento</span>
+          <input id="bridge-token" type="password" placeholder="Cole o token exibido pelo servidor MCP" />
+        </label>
+        <div id="bridge-error" class="error-text hidden"></div>
+        <button id="btn-save-bridge" class="btn btn-primary btn-sm" type="button">Salvar Ponte</button>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>Auditoria Recente</h3>
+          <button id="btn-clear-audit" class="link-btn" type="button">Limpar</button>
+        </div>
+        <ul id="audit-list" class="list audit-list"></ul>
+      </div>
+    </section>
+
+    <section id="tab-painel" class="panel">
+      <div class="card">
+        <h3>Conexao com o Painel AGY</h3>
+        <p class="muted">
+          A extensao autentica com o token individual de cada usuario do painel e consome as cotas diretamente do cluster Antigravity.
+        </p>
+        <label class="field">
+          <span>URL Base do Painel AGY</span>
+          <input id="painel-url" type="text" placeholder="https://ctrl.hubagy.com" />
+        </label>
+        <label class="field">
+          <span>Token de API do Usuario (agy_ide_... ou mcp_...)</span>
+          <input id="painel-token" type="password" placeholder="Cole seu token do Painel AGY" />
+        </label>
+        <label class="field">
+          <span>Modelo Antigravity</span>
+          <select id="painel-model">
+            <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+            <option value="gemini-3.8-flash-high">gemini-3.8-flash-high</option>
+            <option value="claude-opus-5.5">claude-opus-5.5</option>
+          </select>
+        </label>
+        <div class="row-actions">
+          <button id="btn-test-painel" class="btn btn-secondary btn-sm" type="button">Testar e Carregar Modelos</button>
+          <button id="btn-save-painel" class="btn btn-primary btn-sm" type="button">Salvar Credenciais</button>
+        </div>
+        <div id="painel-feedback" class="feedback muted"></div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="sidepanel.js"></script>
+</body>
+</html>

@@ -1,0 +1,143 @@
+export type ToolRiskLevel = 'read' | 'interact' | 'navigate';
+
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  risk: ToolRiskLevel;
+  inputSchema: {
+    type: 'object';
+    properties: Record<string, unknown>;
+    required?: string[];
+  };
+}
+
+export const AGY_TOOLS: ToolDefinition[] = [
+  {
+    name: 'tabs_context',
+    description: 'Lista todas as abas abertas na janela atual, incluindo id, url, titulo, aba ativa e grupo.',
+    risk: 'read',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        currentWindowOnly: { type: 'boolean', description: 'Se true, lista apenas a janela atual (padrao true).' }
+      }
+    }
+  },
+  {
+    name: 'tabs_create',
+    description: 'Abre uma nova aba opcionalmente agrupada no grupo AGY Browser.',
+    risk: 'navigate',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'URL inicial (padrao about:blank).' },
+        active: { type: 'boolean', description: 'Se deve focar a nova aba (padrao true).' },
+        group: { type: 'boolean', description: 'Se deve agrupar no Tab Group do agente (padrao true).' }
+      }
+    }
+  },
+  {
+    name: 'tabs_close',
+    description: 'Fecha uma ou mais abas pelo tabId.',
+    risk: 'interact',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'number', description: 'ID da aba a fechar.' }
+      },
+      required: ['tabId']
+    }
+  },
+  {
+    name: 'navigate',
+    description: 'Navega a aba alvo para uma URL ou executa back, forward ou reload.',
+    risk: 'navigate',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'number', description: 'ID da aba (usa aba ativa se omitido).' },
+        url: { type: 'string', description: 'URL de destino (https://...).' },
+        action: { type: 'string', enum: ['goto', 'back', 'forward', 'reload'], description: 'Acao de navegacao.' }
+      }
+    }
+  },
+  {
+    name: 'read_page',
+    description: 'Extrai arvore semantica compacta da pagina com ref_id estavel (e1, e2...) para elementos interativos, inputs, links e textos visiveis.',
+    risk: 'read',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'number', description: 'ID da aba (usa aba ativa se omitido).' },
+        interactiveOnly: { type: 'boolean', description: 'Se true, retorna apenas elementos interativos.' },
+        maxElements: { type: 'number', description: 'Limite maximo de elementos retornados (padrao 120).' }
+      }
+    }
+  },
+  {
+    name: 'get_page_text',
+    description: 'Extrai o texto principal e legivel da pagina sem ruido de HTML.',
+    risk: 'read',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'number', description: 'ID da aba (usa aba ativa se omitido).' },
+        maxChars: { type: 'number', description: 'Limite de caracteres (padrao 15000).' }
+      }
+    }
+  },
+  {
+    name: 'screenshot',
+    description: 'Captura screenshot PNG da aba visivel em base64 (data URL) para analise visual.',
+    risk: 'read',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'number', description: 'ID da aba (usa aba ativa se omitido).' },
+        fullPage: { type: 'boolean', description: 'Captura pagina inteira via CDP quando suportado.' }
+      }
+    }
+  },
+  {
+    name: 'computer',
+    description: 'Executa acoes reais de mouse e teclado via Chrome DevTools Protocol (click, double_click, right_click, hover, type, press_key, scroll). Pode usar ref_id ou coordenadas x,y.',
+    risk: 'interact',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'number', description: 'ID da aba (usa aba ativa se omitido).' },
+        action: {
+          type: 'string',
+          enum: ['click', 'double_click', 'right_click', 'hover', 'type', 'press_key', 'scroll'],
+          description: 'Tipo de acao de entrada.'
+        },
+        refId: { type: 'string', description: 'ref_id retornado por read_page (ex: e12).' },
+        x: { type: 'number', description: 'Coordenada X na viewport.' },
+        y: { type: 'number', description: 'Coordenada Y na viewport.' },
+        text: { type: 'string', description: 'Texto para action=type.' },
+        key: { type: 'string', description: 'Tecla para action=press_key (Enter, Tab, Escape, ArrowDown, etc).' },
+        deltaY: { type: 'number', description: 'Deslocamento vertical em pixels para action=scroll.' }
+      },
+      required: ['action']
+    }
+  },
+  {
+    name: 'form_input',
+    description: 'Preenche campo de formulario (input, textarea, select, checkbox, radio) identificado por ref_id de forma compativel com React/Vue/DOM nativo.',
+    risk: 'interact',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'number', description: 'ID da aba (usa aba ativa se omitido).' },
+        refId: { type: 'string', description: 'ref_id do campo retornado por read_page.' },
+        value: { type: ['string', 'boolean'], description: 'Valor a preencher ou estado booleano para checkbox.' },
+        submit: { type: 'boolean', description: 'Se true, envia Enter ou submit apos preencher.' }
+      },
+      required: ['refId', 'value']
+    }
+  }
+];
+
+export const TOOL_RISK_MAP: Record<string, ToolRiskLevel> = Object.fromEntries(
+  AGY_TOOLS.map((tool) => [tool.name, tool.risk])
+);
