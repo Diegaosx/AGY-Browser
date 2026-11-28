@@ -43,8 +43,16 @@ export interface ResponseMeta {
   sources: ResponseSource[];
 }
 
+export interface StreamStatusEvent {
+  step?: string;
+  message: string;
+  detail?: string;
+  activityType?: string;
+}
+
 export interface AgentStepCallbacks {
   onPhaseChange?: (phase: string) => void;
+  onStreamStatus?: (status: StreamStatusEvent) => void;
   onStreamPreview?: (partialText: string) => void;
   onStepText: (text: string, meta?: ResponseMeta) => void;
   onToolStart: (tool: string, args: Record<string, unknown>) => void;
@@ -162,7 +170,8 @@ async function compressImageDataUrl(
 
 async function readSseCompletion(
   response: Response,
-  onStreamPreview?: (partialText: string) => void
+  onStreamPreview?: (partialText: string) => void,
+  onStreamStatus?: (status: StreamStatusEvent) => void
 ): Promise<string> {
   if (!response.body) {
     return '';
@@ -172,6 +181,7 @@ async function readSseCompletion(
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
   let fullText = '';
+  let announcedPendingTool = '';
 
   while (true) {
     const { value, done } = await reader.read();
@@ -192,14 +202,29 @@ async function readSseCompletion(
       try {
         const chunk = JSON.parse(dataStr) as {
           choices?: Array<{ delta?: { content?: string }; message?: { content?: string } }>;
+          agy_status?: StreamStatusEvent;
           error?: { message?: string };
         };
         if (chunk.error?.message) {
           throw new Error(chunk.error.message);
         }
+        if (chunk.agy_status?.message) {
+          onStreamStatus?.(chunk.agy_status);
+        }
         const delta = chunk.choices?.[0]?.delta?.content ?? chunk.choices?.[0]?.message?.content ?? '';
         if (delta) {
           fullText += delta;
+          if (fullText.includes('<tool_call>')) {
+            const toolMatch = fullText.match(/<tool_call>\s*\{[^}]*"tool"\s*:\s*"([^"]+)"/i);
+            const nextTool = toolMatch?.[1] || 'navegador';
+            if (nextTool !== announcedPendingTool) {
+              announcedPendingTool = nextTool;
+              onStreamStatus?.({
+                step: `preparing_${nextTool}`,
+                message: `Preparando acao: ${nextTool}...`
+              });
+            }
+          }
           if (onStreamPreview) {
             const visible = fullText
               .replace(/<(tool_call|weather_card|kpi_card|suggestions)>[\s\S]*$/i, '')
@@ -233,7 +258,8 @@ async function callPainelChat(
   config: PainelAgyConfig,
   messages: ChatMessage[],
   signal: AbortSignal,
-  onStreamPreview?: (partialText: string) => void
+  onStreamPreview?: (partialText: string) => void,
+  onStreamStatus?: (status: StreamStatusEvent) => void
 ): Promise<string> {
   const token = config.apiToken.trim();
   if (!token) {
@@ -268,7 +294,7 @@ async function callPainelChat(
 
   const contentType = (response.headers.get('content-type') || '').toLowerCase();
   if (contentType.includes('text/event-stream')) {
-    return await readSseCompletion(response, onStreamPreview);
+    return await readSseCompletion(response, onStreamPreview, onStreamStatus);
   }
 
   const payload = (await response.json()) as {
@@ -317,7 +343,13 @@ async function callPainelChatWithRetry(
   const maxAttempts = 3;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      return await callPainelChat(config, messages, callbacks.signal, callbacks.onStreamPreview);
+      return await callPainelChat(
+        config,
+        messages,
+        callbacks.signal,
+        callbacks.onStreamPreview,
+        callbacks.onStreamStatus
+      );
     } catch (err) {
       if (callbacks.signal.aborted || attempt === maxAttempts || !isTransientNetworkError(err)) {
         throw err;

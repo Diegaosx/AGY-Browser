@@ -838,6 +838,7 @@ function createLiveActivityIndicator(initialText: string) {
   dots.appendChild(document.createElement('span'));
 
   const label = document.createElement('span');
+  label.className = 'live-phase-label';
   label.textContent = initialText;
 
   const timerEl = document.createElement('span');
@@ -849,12 +850,53 @@ function createLiveActivityIndicator(initialText: string) {
   head.appendChild(timerEl);
   box.appendChild(head);
 
+  const stepsList = document.createElement('div');
+  stepsList.className = 'live-steps-timeline';
+  box.appendChild(stepsList);
+
   const previewEl = document.createElement('div');
   previewEl.className = 'live-preview hidden';
   box.appendChild(previewEl);
 
   feed.appendChild(box);
   feed.scrollTop = feed.scrollHeight;
+
+  const stepsHistory: string[] = [];
+  const renderSteps = () => {
+    stepsList.innerHTML = '';
+    const recent = stepsHistory.slice(-5);
+    recent.forEach((msg, idx) => {
+      const row = document.createElement('div');
+      const isLast = idx === recent.length - 1;
+      row.className = `live-step-row ${isLast ? 'is-active' : 'is-done'}`;
+
+      const marker = document.createElement('span');
+      marker.className = 'live-step-marker';
+      marker.textContent = isLast ? '' : '\u2713';
+
+      const textSpan = document.createElement('span');
+      textSpan.className = 'live-step-text';
+      textSpan.textContent = msg;
+
+      row.appendChild(marker);
+      row.appendChild(textSpan);
+      stepsList.appendChild(row);
+    });
+  };
+
+  const pushStep = (text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    label.textContent = clean;
+    if (stepsHistory[stepsHistory.length - 1] !== clean) {
+      stepsHistory.push(clean);
+      renderSteps();
+    }
+    feed.appendChild(box);
+    feed.scrollTop = feed.scrollHeight;
+  };
+
+  pushStep(initialText);
 
   const startedAt = Date.now();
   const interval = window.setInterval(() => {
@@ -864,11 +906,12 @@ function createLiveActivityIndicator(initialText: string) {
 
   return {
     setPhase(text: string) {
-      label.textContent = text;
       previewEl.classList.add('hidden');
       previewEl.innerHTML = '';
-      feed.appendChild(box);
-      feed.scrollTop = feed.scrollHeight;
+      pushStep(text);
+    },
+    pushStatus(text: string) {
+      pushStep(text);
     },
     setPreview(markdown: string) {
       previewEl.classList.remove('hidden');
@@ -1399,6 +1442,7 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
       {
         signal: activeAbortController.signal,
         onPhaseChange: (phase) => activity.setPhase(phase),
+        onStreamStatus: (status) => activity.pushStatus(status.message),
         onStreamPreview: (partial) => activity.setPreview(partial),
         onStepText: (text, meta) => {
           appendChatMessage('assistant', text, false, true, {
