@@ -6,7 +6,13 @@ import {
   validateSafeWebUrl,
   type ExtensionSettings
 } from '@agy-browser/shared';
-import { connectBridge, disconnectBridge, isReconnectAlarm } from './bridge-client.js';
+import {
+  connectBridge,
+  connectCloudTunnel,
+  disconnectBridge,
+  isCloudReconnectAlarm,
+  isReconnectAlarm
+} from './bridge-client.js';
 import { detachDebugger, markDebuggerDetached } from './cdp-manager.js';
 import { getSessionState, getSettings, saveSettings, updateSessionState } from './storage.js';
 import { executeTool, rejectAllPendingApprovals, releaseTabState, resolvePendingApproval } from './tool-executor.js';
@@ -18,16 +24,19 @@ chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch((err) 
 
 chrome.runtime.onInstalled.addListener(async () => {
   await getSettings();
-  await connectBridge();
+  await Promise.all([connectBridge(), connectCloudTunnel()]);
 });
 
 chrome.runtime.onStartup.addListener(async () => {
-  await connectBridge();
+  await Promise.all([connectBridge(), connectCloudTunnel()]);
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (isReconnectAlarm(alarm.name)) {
     await connectBridge();
+  }
+  if (isCloudReconnectAlarm(alarm.name)) {
+    await connectCloudTunnel();
   }
 });
 
@@ -47,12 +56,18 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     switch (message?.type) {
       case 'GET_STATE': {
         const [settings, session] = await Promise.all([getSettings(), getSessionState()]);
+        if (settings.painelAgy.apiToken.trim() && !session.cloudConnected) {
+          void connectCloudTunnel();
+        }
         sendResponse({ ok: true, data: { settings, session } });
         break;
       }
 
       case 'SAVE_SETTINGS': {
         const next = await saveSettings(message.payload as Partial<ExtensionSettings>);
+        if (message.payload?.painelAgy) {
+          await connectCloudTunnel(true);
+        }
         sendResponse({ ok: true, data: next });
         break;
       }

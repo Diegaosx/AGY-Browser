@@ -278,7 +278,7 @@ function checkRateLimit(): void {
 export async function executeTool(
   toolName: string,
   rawArgs: Record<string, unknown> = {},
-  source: 'sidepanel' | 'mcp' = 'sidepanel'
+  source: 'sidepanel' | 'mcp' | 'cloud' = 'sidepanel'
 ): Promise<unknown> {
   const startedAt = Date.now();
   checkRateLimit();

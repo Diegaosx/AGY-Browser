@@ -120,7 +120,8 @@ Hospedar o conteudo de `PRIVACY_POLICY.md` em URL HTTPS publica definitiva (ex: 
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
-| 0.5.7 | 2026-11-28 | Streaming ao vivo de etapas (status_step / agy_status) e timeline de execucao no Side Panel igual ao Painel AGY | Draft |
+| 0.5.8 | 2026-11-29 | Fase 1 do tunel WebSocket na nuvem vinculado a conta do Painel AGY com indicador de presenca online | Draft |
+| 0.5.7 | 2026-11-28 | Streaming ao vivo de etapas (status_step / agy_status) e timeline de execucao no Side Panel igual ao Painel AGY | Archive |
 | 0.5.6 | 2026-11-28 | Clareza visual na interface sobre nao realizar login, descarte imediato de senhas e bloqueio de bancos/exclusoes | Archive |
 | 0.5.5 | 2026-11-28 | Bloqueio estrito de login/autenticacao e exclusao imediata de senhas/credenciais informadas | Archive |
 | 0.5.4 | 2026-11-28 | Blindagem movendo prompt proprietario para o backend Painel AGY, minificacao de producao no build e preparacao para Chrome Web Store | Archive |

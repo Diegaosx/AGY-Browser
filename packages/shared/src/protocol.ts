@@ -4,11 +4,12 @@ export type BridgeTransportMode = 'hybrid' | 'websocket' | 'native';
 
 export interface RpcRequest {
   id: string;
-  type: 'tool_call' | 'ping' | 'handshake';
+  type: 'tool_call' | 'ping' | 'pong' | 'handshake';
   tool?: string;
   args?: Record<string, unknown>;
   token?: string;
   clientName?: string;
+  version?: string;
 }
 
 export interface RpcResponse {
@@ -20,7 +21,7 @@ export interface RpcResponse {
 
 export interface PendingApproval {
   id: string;
-  source: 'sidepanel' | 'mcp';
+  source: 'sidepanel' | 'mcp' | 'cloud';
   tool: string;
   args: Record<string, unknown>;
   url: string;
@@ -32,7 +33,7 @@ export interface PendingApproval {
 export interface AuditEntry {
   id: string;
   timestamp: number;
-  source: 'sidepanel' | 'mcp';
+  source: 'sidepanel' | 'mcp' | 'cloud';
   tool: string;
   hostname: string;
   status: 'allowed' | 'approved' | 'denied' | 'blocked' | 'error';
@@ -64,6 +65,8 @@ export interface RuntimeSessionState {
   bridgeConnected: boolean;
   bridgeTransport: 'websocket' | 'native' | 'disconnected';
   lastBridgeError?: string;
+  cloudConnected?: boolean;
+  cloudError?: string;
   agentRunning: boolean;
   pendingApproval: PendingApproval | null;
   auditLog: AuditEntry[];

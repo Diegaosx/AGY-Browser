@@ -23,6 +23,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
 export const DEFAULT_SESSION: RuntimeSessionState = {
   bridgeConnected: false,
   bridgeTransport: 'disconnected',
+  cloudConnected: false,
   agentRunning: false,
   pendingApproval: null,
   auditLog: [],

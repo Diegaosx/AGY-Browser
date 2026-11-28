@@ -1150,7 +1150,15 @@ function openPlusMenu(showAllTabs = false): void {
 
 function renderStatus(): void {
   const bridgePill = el<HTMLSpanElement>('bridge-pill');
-  if (currentSession.bridgeConnected) {
+  if (currentSession.cloudConnected && currentSession.bridgeConnected) {
+    bridgePill.textContent = 'Painel + MCP';
+    bridgePill.className = 'status-pill status-pill-ok';
+    bridgePill.classList.remove('hidden');
+  } else if (currentSession.cloudConnected) {
+    bridgePill.textContent = 'Painel Conectado';
+    bridgePill.className = 'status-pill status-pill-ok';
+    bridgePill.classList.remove('hidden');
+  } else if (currentSession.bridgeConnected) {
     bridgePill.textContent = currentSession.bridgeTransport === 'native' ? 'MCP Native' : 'MCP Ativo';
     bridgePill.className = 'status-pill status-pill-ok';
     bridgePill.classList.remove('hidden');

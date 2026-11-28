@@ -3,10 +3,17 @@ import { getSettings, updateSessionState } from './storage.js';
 import { executeTool } from './tool-executor.js';
 
 const RECONNECT_ALARM = 'agy-bridge-reconnect';
+const CLOUD_RECONNECT_ALARM = 'agy-cloud-tunnel-reconnect';
 
 let ws: WebSocket | null = null;
 let nativePort: chrome.runtime.Port | null = null;
 let manualDisconnect = false;
+
+let cloudWs: WebSocket | null = null;
+let cloudConnectingPromise: Promise<boolean> | null = null;
+let cloudHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
+let cloudManualDisconnect = false;
+let cloudAuthRejected = false;
 
 function notifySidePanelSession(state: unknown): void {
   try {
@@ -16,14 +23,17 @@ function notifySidePanelSession(state: unknown): void {
   }
 }
 
-async function handleRpcRequest(req: RpcRequest): Promise<RpcResponse> {
+async function handleRpcRequest(
+  req: RpcRequest,
+  source: 'mcp' | 'cloud' = 'mcp'
+): Promise<RpcResponse> {
   if (req.type === 'ping') {
     return { id: req.id, ok: true, result: { pong: Date.now() } };
   }
 
   if (req.type === 'tool_call' && req.tool) {
     try {
-      const result = await executeTool(req.tool, req.args || {}, 'mcp');
+      const result = await executeTool(req.tool, req.args || {}, source);
       return { id: req.id, ok: true, result };
     } catch (err) {
       return {
@@ -48,6 +58,218 @@ async function setConnected(
     lastBridgeError
   });
   notifySidePanelSession(next);
+}
+
+async function setCloudState(cloudConnected: boolean, cloudError?: string): Promise<void> {
+  const next = await updateSessionState({
+    cloudConnected,
+    cloudError
+  });
+  notifySidePanelSession(next);
+}
+
+function buildCloudWsUrl(rawBaseUrl: string): string {
+  const trimmed = (rawBaseUrl || '').trim() || 'https://app.hubagy.com';
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const parsed = new URL(withScheme);
+  const wsProto = parsed.protocol === 'http:' ? 'ws:' : 'wss:';
+  return `${wsProto}//${parsed.host}/ws`;
+}
+
+function stopCloudHeartbeat(): void {
+  if (cloudHeartbeatTimer) {
+    clearInterval(cloudHeartbeatTimer);
+    cloudHeartbeatTimer = null;
+  }
+}
+
+function openCloudSocket(cloudWsUrl: string, apiToken: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    try {
+      const socket = new WebSocket(cloudWsUrl);
+      let settled = false;
+      const version = chrome.runtime.getManifest().version || '0.5.8';
+
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        resolve(ok);
+      };
+
+      const timeout = setTimeout(() => {
+        try {
+          socket.close();
+        } catch {
+          // ignore
+        }
+        finish(false);
+      }, 6000);
+
+      socket.addEventListener('open', () => {
+        cloudWs = socket;
+        const handshake: RpcRequest = {
+          id: crypto.randomUUID(),
+          type: 'handshake',
+          token: apiToken,
+          clientName: 'agy-browser-extension',
+          version
+        };
+        socket.send(JSON.stringify(handshake));
+      });
+
+      socket.addEventListener('message', async (event) => {
+        try {
+          const msg = JSON.parse(String(event.data)) as RpcRequest & {
+            ok?: boolean;
+            error?: string;
+          };
+          if (!msg || !msg.type) return;
+
+          if (msg.type === 'handshake') {
+            clearTimeout(timeout);
+            if (msg.ok) {
+              cloudAuthRejected = false;
+              await setCloudState(true, undefined);
+              stopCloudHeartbeat();
+              cloudHeartbeatTimer = setInterval(() => {
+                if (cloudWs && cloudWs.readyState === WebSocket.OPEN) {
+                  try {
+                    cloudWs.send(JSON.stringify({ type: 'ping' }));
+                  } catch {
+                    // ignore
+                  }
+                }
+              }, 20000);
+              chrome.alarms.create(CLOUD_RECONNECT_ALARM, { periodInMinutes: 0.5 });
+              finish(true);
+            } else {
+              cloudAuthRejected = true;
+              await setCloudState(false, msg.error || 'Token do Painel AGY recusado no tunel.');
+              try {
+                socket.close();
+              } catch {
+                // ignore
+              }
+              finish(false);
+            }
+            return;
+          }
+
+          if (msg.type === 'ping') {
+            if (socket.readyState === WebSocket.OPEN) {
+              socket.send(
+                JSON.stringify(
+                  msg.id ? { id: msg.id, type: 'pong', ok: true, result: { pong: Date.now() } } : { type: 'pong' }
+                )
+              );
+            }
+            return;
+          }
+
+          if (msg.type === 'pong') {
+            return;
+          }
+
+          if (msg.type === 'tool_call') {
+            const response = await handleRpcRequest(msg, 'cloud');
+            if (socket.readyState === WebSocket.OPEN) {
+              socket.send(JSON.stringify(response));
+            }
+          }
+        } catch (err) {
+          console.warn('[AGY Cloud Tunnel] Erro ao processar mensagem:', err);
+        }
+      });
+
+      socket.addEventListener('close', async () => {
+        clearTimeout(timeout);
+        if (cloudWs === socket) {
+          cloudWs = null;
+          stopCloudHeartbeat();
+        }
+        if (!settled) {
+          finish(false);
+        } else if (!cloudManualDisconnect && !cloudAuthRejected) {
+          await setCloudState(false, 'Reconectando ao Painel AGY...');
+          chrome.alarms.create(CLOUD_RECONNECT_ALARM, { periodInMinutes: 0.5 });
+        }
+      });
+
+      socket.addEventListener('error', () => {
+        clearTimeout(timeout);
+        finish(false);
+      });
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+export async function connectCloudTunnel(forceReconnect = false): Promise<boolean> {
+  if (cloudConnectingPromise && !forceReconnect) {
+    return cloudConnectingPromise;
+  }
+
+  cloudConnectingPromise = (async () => {
+    cloudManualDisconnect = false;
+    const settings = await getSettings();
+    const token = (settings.painelAgy.apiToken || '').trim();
+
+    if (!token) {
+      await disconnectCloudTunnel();
+      return false;
+    }
+
+    if (forceReconnect && cloudWs) {
+      cloudAuthRejected = false;
+      try {
+        cloudWs.close();
+      } catch {
+        // ignore
+      }
+      cloudWs = null;
+      stopCloudHeartbeat();
+    }
+
+    if (cloudWs && cloudWs.readyState === WebSocket.OPEN) {
+      return true;
+    }
+
+    try {
+      const wsUrl = buildCloudWsUrl(settings.painelAgy.baseUrl);
+      const ok = await openCloudSocket(wsUrl, token);
+      if (!ok && !cloudAuthRejected) {
+        await setCloudState(false, 'Aguardando reconexao com Painel AGY...');
+        chrome.alarms.create(CLOUD_RECONNECT_ALARM, { periodInMinutes: 0.5 });
+      }
+      return ok;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      await setCloudState(false, message);
+      return false;
+    }
+  })().finally(() => {
+    cloudConnectingPromise = null;
+  });
+
+  return cloudConnectingPromise;
+}
+
+export async function disconnectCloudTunnel(): Promise<void> {
+  cloudManualDisconnect = true;
+  cloudAuthRejected = false;
+  stopCloudHeartbeat();
+  await chrome.alarms.clear(CLOUD_RECONNECT_ALARM);
+
+  if (cloudWs) {
+    try {
+      cloudWs.close();
+    } catch {
+      // ignore
+    }
+    cloudWs = null;
+  }
+  await setCloudState(false, undefined);
 }
 
 function connectWebSocket(wsUrl: string, pairingToken: string): Promise<boolean> {
@@ -95,7 +317,7 @@ function connectWebSocket(wsUrl: string, pairingToken: string): Promise<boolean>
             return;
           }
           if (msg.type === 'ping' || msg.type === 'tool_call') {
-            const response = await handleRpcRequest(msg);
+            const response = await handleRpcRequest(msg, 'mcp');
             if (socket.readyState === WebSocket.OPEN) {
               socket.send(JSON.stringify(response));
             }
@@ -135,7 +357,7 @@ async function connectNativeHost(nativeHostName: string): Promise<boolean> {
 
     port.onMessage.addListener(async (message: RpcRequest) => {
       if (!message?.type) return;
-      const response = await handleRpcRequest(message);
+      const response = await handleRpcRequest(message, 'mcp');
       try {
         port.postMessage(response);
       } catch {
@@ -216,4 +438,8 @@ export async function disconnectBridge(): Promise<void> {
 
 export function isReconnectAlarm(name: string): boolean {
   return name === RECONNECT_ALARM;
+}
+
+export function isCloudReconnectAlarm(name: string): boolean {
+  return name === CLOUD_RECONNECT_ALARM;
 }
