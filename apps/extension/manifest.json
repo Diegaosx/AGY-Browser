@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "AGY Browser",
-  "version": "0.1.0",
-  "description": "Assistente de navegador com Side Panel integrado ao Painel AGY e ponte MCP hibrida via CDP.",
+  "version": "0.5.4",
+  "description": "Assistente de IA no painel lateral para ler paginas, automatizar tarefas com seguranca e analisar imagens.",
   "minimum_chrome_version": "116",
   "permissions": [
     "tabs",
