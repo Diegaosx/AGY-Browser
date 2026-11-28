@@ -101,7 +101,12 @@ function buildAgentSystemPrompt(): string {
     '<tool_call>{"tool":"nome_da_ferramenta","args":{"param":"valor"}}</tool_call>',
     '2. Antes de clicar ou preencher formularios com computer/form_input, use read_page para obter os refId atualizados (e1, e2...).',
     '3. Nunca invente resultados de paginas que voce nao leu. Aguarde o retorno em <tool_result>.',
-    '4. Quando concluir a tarefa ou responder ao usuario sem precisar de mais ferramentas, responda diretamente em texto limpo sem <tool_call>.'
+    '4. Quando concluir a tarefa ou responder ao usuario sem precisar de mais ferramentas, responda em Markdown limpo e visualmente atraente sem <tool_call>:',
+    '   - Estruture com um resumo direto (com numeros e valores principais em **negrito**), subtítulos curtos (`### ...`) e listas em topicos com rotulos em negrito (`- **Item:** valor`). Nunca entregue blocos longos de texto corrido.',
+    '   - Sempre que citar fontes consultadas na pagina, use links no formato `[Nome da Fonte](https://url-completa)` para renderizacao em pilulas.',
+    '   - Quando responder sobre clima/temperatura, inclua no inicio um bloco opcional: `<weather_card>{"location":"Cidade, UF","dateLabel":"Hoje","tempC":28,"condition":"Ensolarado","highC":31,"lowC":24,"precipPct":10,"humidityPct":68,"windKmh":21,"hourly":[{"time":"18:00","tempC":27,"precipPct":0}]}</weather_card>` com os valores reais lidos.',
+    '   - Quando responder sobre cotacoes ou indicadores numericos (ex: dolar, indices), inclua opcionalmente no inicio: `<kpi_card>{"title":"Dolar Comercial (USD/BRL)","value":"R$ 5,55","subtitle":"Variacao e contexto resumido","badge":"Cotacao"}</kpi_card>`.',
+    '   - Quando fizer sentido oferecer 2 proximos passos uteis ao usuario, adicione ao final: `<suggestions>["Sugestao curta 1","Sugestao curta 2"]</suggestions>`.'
   ].join('\n');
 }
 
@@ -178,7 +183,9 @@ async function readSseCompletion(
         if (delta) {
           fullText += delta;
           if (onStreamPreview) {
-            const visible = fullText.replace(/<tool_call>[\s\S]*$/i, '').trim();
+            const visible = fullText
+              .replace(/<(tool_call|weather_card|kpi_card|suggestions)>[\s\S]*$/i, '')
+              .trim();
             if (visible) {
               onStreamPreview(visible);
             }

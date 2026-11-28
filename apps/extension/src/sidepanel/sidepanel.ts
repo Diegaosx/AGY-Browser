@@ -41,7 +41,15 @@ interface SavedConversation {
   llmHistory: ChatMessage[];
 }
 
+interface SavedSkill {
+  id: string;
+  name: string;
+  prompt: string;
+  updatedAt: number;
+}
+
 const CONVERSATIONS_KEY = 'agy_conversations_v1';
+const SKILLS_KEY = 'agy_skills_v1';
 const MAX_SAVED_CONVERSATIONS = 25;
 
 let currentSettings: ExtensionSettings;
@@ -54,6 +62,8 @@ let activeConversationId: string = crypto.randomUUID();
 let uiItems: UiChatItem[] = [];
 let conversationHistory: ChatMessage[] = [];
 let savedConversations: SavedConversation[] = [];
+let savedSkills: SavedSkill[] = [];
+let editingSkillId: string | null = null;
 let activeMenuResponseItem: UiChatItem | null = null;
 let activeLegalContextItem: UiChatItem | null = null;
 
@@ -99,22 +109,143 @@ async function persistActiveConversation(): Promise<void> {
   renderMenuConversations();
 }
 
-function showView(view: 'chat' | 'painel' | 'policy' | 'bridge' | 'audit' | 'details' | 'legal'): void {
+async function loadSavedSkills(): Promise<void> {
+  const data = await chrome.storage.local.get(SKILLS_KEY);
+  const raw = data[SKILLS_KEY];
+  savedSkills = Array.isArray(raw) ? (raw as SavedSkill[]) : [];
+}
+
+async function persistSkills(): Promise<void> {
+  await chrome.storage.local.set({ [SKILLS_KEY]: savedSkills });
+  renderSkillsList();
+  renderPlusSkillsMenu();
+}
+
+function renderPlusSkillsMenu(): void {
+  const container = el<HTMLDivElement>('plus-skills-section');
+  container.innerHTML = '';
+
+  if (savedSkills.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'plus-item muted';
+    empty.textContent = 'Nenhuma habilidade salva';
+    container.appendChild(empty);
+    return;
+  }
+
+  for (const skill of savedSkills) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'plus-item';
+    btn.textContent = `/${skill.name}`;
+    btn.title = skill.prompt;
+    btn.addEventListener('click', () => {
+      el<HTMLElement>('plus-menu').classList.add('hidden');
+      const input = el<HTMLTextAreaElement>('prompt-input');
+      if (input.value.trim() === '/') {
+        input.value = '';
+      }
+      void handleSendPrompt(skill.prompt);
+    });
+    container.appendChild(btn);
+  }
+}
+
+function renderSkillsList(): void {
+  const list = el<HTMLUListElement>('skills-list');
+  list.innerHTML = '';
+
+  if (savedSkills.length === 0) {
+    const empty = document.createElement('li');
+    empty.className = 'muted';
+    empty.textContent = 'Passe o mouse em uma mensagem sua para salvar como habilidade.';
+    list.appendChild(empty);
+    return;
+  }
+
+  for (const skill of savedSkills) {
+    const li = document.createElement('li');
+    li.className = 'skill-item-row';
+
+    const info = document.createElement('div');
+    const title = document.createElement('strong');
+    title.textContent = skill.name;
+    const sub = document.createElement('div');
+    sub.className = 'muted';
+    sub.textContent = skill.prompt.slice(0, 72);
+    info.appendChild(title);
+    info.appendChild(sub);
+
+    const actions = document.createElement('div');
+    actions.className = 'skill-item-actions';
+
+    const runBtn = document.createElement('button');
+    runBtn.type = 'button';
+    runBtn.className = 'link-btn';
+    runBtn.textContent = 'Usar';
+    runBtn.addEventListener('click', () => {
+      showView('chat');
+      void handleSendPrompt(skill.prompt);
+    });
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'link-btn';
+    editBtn.textContent = 'Editar';
+    editBtn.addEventListener('click', () => {
+      editingSkillId = skill.id;
+      el<HTMLInputElement>('skill-name-input').value = skill.name;
+      el<HTMLTextAreaElement>('skill-prompt-input').value = skill.prompt;
+      el<HTMLDivElement>('skill-feedback').textContent = '';
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'link-btn';
+    delBtn.textContent = 'Excluir';
+    delBtn.addEventListener('click', async () => {
+      savedSkills = savedSkills.filter((s) => s.id !== skill.id);
+      await persistSkills();
+    });
+
+    actions.appendChild(runBtn);
+    actions.appendChild(editBtn);
+    actions.appendChild(delBtn);
+
+    li.appendChild(info);
+    li.appendChild(actions);
+    list.appendChild(li);
+  }
+}
+
+function openAddSkillView(prefillPrompt = ''): void {
+  editingSkillId = null;
+  el<HTMLInputElement>('skill-name-input').value = '';
+  el<HTMLTextAreaElement>('skill-prompt-input').value = prefillPrompt;
+  el<HTMLDivElement>('skill-feedback').textContent = '';
+  renderSkillsList();
+  showView('skills');
+  el<HTMLInputElement>('skill-name-input').focus();
+}
+
+function showView(view: 'chat' | 'painel' | 'policy' | 'bridge' | 'audit' | 'details' | 'legal' | 'skills'): void {
+  const firstUserTitle = uiItems.find((i) => i.kind === 'user')?.text?.replace(/\s+/g, ' ').trim().slice(0, 34);
   const titles: Record<typeof view, string> = {
-    chat: 'AGY Browser',
+    chat: firstUserTitle || 'AGY Browser',
     painel: 'Conexao Painel AGY',
     policy: 'Politicas por Dominio',
     bridge: 'Ponte MCP Hibrida',
     audit: 'Auditoria da Sessao',
     details: 'Detalhes da Resposta',
-    legal: 'Informar Problema Juridico'
+    legal: 'Informar Problema Juridico',
+    skills: 'Adicionar Habilidade'
   };
 
   el<HTMLSpanElement>('topbar-title').textContent = titles[view];
   el<HTMLButtonElement>('btn-back-chat').classList.toggle('hidden', view === 'chat');
   el<HTMLElement>('view-chat').classList.toggle('hidden', view !== 'chat');
 
-  (['painel', 'policy', 'bridge', 'audit', 'details', 'legal'] as const).forEach((name) => {
+  (['painel', 'policy', 'bridge', 'audit', 'details', 'legal', 'skills'] as const).forEach((name) => {
     el<HTMLElement>(`view-${name}`).classList.toggle('hidden', view !== name);
   });
 
@@ -124,6 +255,10 @@ function showView(view: 'chat' | 'painel' | 'policy' | 'bridge' | 'audit' | 'det
 function updateTopbarChatControls(): void {
   const inChat = !el<HTMLElement>('view-chat').classList.contains('hidden');
   el<HTMLButtonElement>('btn-new-chat').classList.toggle('hidden', !inChat || uiItems.length === 0);
+  if (inChat) {
+    const firstUserTitle = uiItems.find((i) => i.kind === 'user')?.text?.replace(/\s+/g, ' ').trim().slice(0, 34);
+    el<HTMLSpanElement>('topbar-title').textContent = firstUserTitle || 'AGY Browser';
+  }
 }
 
 function syncHeroVsFeed(): void {
@@ -394,6 +529,121 @@ function createResponseActionBar(item: UiChatItem): HTMLElement {
   return container;
 }
 
+async function editAndResendFromUserItem(item: UiChatItem, newText: string): Promise<void> {
+  if (activeAbortController) return;
+  const trimmed = newText.trim();
+  if (!trimmed) return;
+  const idx = uiItems.indexOf(item);
+  if (idx === -1) return;
+
+  uiItems = uiItems.slice(0, idx);
+  if (typeof item.llmHistoryBeforeLen === 'number') {
+    conversationHistory.length = Math.min(conversationHistory.length, item.llmHistoryBeforeLen);
+  } else if (idx === 0) {
+    conversationHistory.length = 0;
+  }
+  rebuildFeedFromItems();
+  await handleSendPrompt(trimmed);
+}
+
+function createUserMessageNode(item: UiChatItem): HTMLElement {
+  const wrap = document.createElement('div');
+  wrap.className = 'msg-user-wrap';
+
+  const bubble = document.createElement('div');
+  bubble.className = 'msg msg-user';
+  bubble.textContent = item.text || '';
+
+  const actions = document.createElement('div');
+  actions.className = 'user-hover-actions';
+
+  const btnSkill = document.createElement('button');
+  btnSkill.type = 'button';
+  btnSkill.className = 'resp-action-btn';
+  btnSkill.title = 'Salvar como habilidade';
+  btnSkill.appendChild(
+    makeSvgIcon('<path d="M8 2h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z"/><path d="M9 7h6M9 11h6M9 15h4"/>')
+  );
+  btnSkill.addEventListener('click', () => openAddSkillView(item.text || ''));
+
+  const btnCopy = document.createElement('button');
+  btnCopy.type = 'button';
+  btnCopy.className = 'resp-action-btn';
+  btnCopy.title = 'Copiar comando';
+  const copySvg = '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>';
+  const checkSvg = '<path d="M20 6 9 17l-5-5"/>';
+  btnCopy.appendChild(makeSvgIcon(copySvg));
+  btnCopy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(item.text || '');
+      btnCopy.classList.add('active-copied');
+      btnCopy.innerHTML = '';
+      btnCopy.appendChild(makeSvgIcon(checkSvg));
+      window.setTimeout(() => {
+        btnCopy.classList.remove('active-copied');
+        btnCopy.innerHTML = '';
+        btnCopy.appendChild(makeSvgIcon(copySvg));
+      }, 1500);
+    } catch {
+      // ignore
+    }
+  });
+
+  const btnEdit = document.createElement('button');
+  btnEdit.type = 'button';
+  btnEdit.className = 'resp-action-btn';
+  btnEdit.title = 'Editar comando';
+  btnEdit.appendChild(
+    makeSvgIcon('<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/>')
+  );
+  btnEdit.addEventListener('click', () => {
+    if (activeAbortController) return;
+    bubble.classList.add('hidden');
+    actions.classList.add('hidden');
+
+    const editBox = document.createElement('div');
+    editBox.className = 'user-edit-box';
+    const ta = document.createElement('textarea');
+    ta.rows = 3;
+    ta.value = item.text || '';
+
+    const row = document.createElement('div');
+    row.className = 'user-edit-actions';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'btn btn-secondary btn-sm';
+    cancelBtn.textContent = 'Cancelar';
+    cancelBtn.addEventListener('click', () => {
+      editBox.remove();
+      bubble.classList.remove('hidden');
+      actions.classList.remove('hidden');
+    });
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'btn btn-primary btn-sm';
+    saveBtn.textContent = 'Atualizar';
+    saveBtn.addEventListener('click', () => {
+      void editAndResendFromUserItem(item, ta.value);
+    });
+
+    row.appendChild(cancelBtn);
+    row.appendChild(saveBtn);
+    editBox.appendChild(ta);
+    editBox.appendChild(row);
+    wrap.appendChild(editBox);
+    ta.focus();
+  });
+
+  actions.appendChild(btnSkill);
+  actions.appendChild(btnCopy);
+  actions.appendChild(btnEdit);
+
+  wrap.appendChild(bubble);
+  wrap.appendChild(actions);
+  return wrap;
+}
+
 function appendChatMessage(
   kind: 'user' | 'assistant' | 'system',
   text: string,
@@ -408,17 +658,25 @@ function appendChatMessage(
   }
 
   const feed = el<HTMLDivElement>('chat-feed');
-  const div = document.createElement('div');
-  div.className = `msg msg-${kind}${isError ? ' err' : ''}`;
-  if (kind === 'assistant') {
-    div.appendChild(renderMarkdownToElement(text));
-    if (item.meta || existingItem) {
-      div.appendChild(createResponseActionBar(item));
-    }
+  if (kind === 'user') {
+    feed.appendChild(createUserMessageNode(item));
   } else {
-    div.textContent = text;
+    const div = document.createElement('div');
+    div.className = `msg msg-${kind}${isError ? ' err' : ''}`;
+    if (kind === 'assistant') {
+      div.appendChild(
+        renderMarkdownToElement(text, (suggestion) => {
+          void handleSendPrompt(suggestion);
+        })
+      );
+      if (item.meta || existingItem) {
+        div.appendChild(createResponseActionBar(item));
+      }
+    } else {
+      div.textContent = text;
+    }
+    feed.appendChild(div);
   }
-  feed.appendChild(div);
   feed.scrollTop = feed.scrollHeight;
   return item;
 }
@@ -827,7 +1085,12 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
   }
   updateSendButtonState();
 
-  appendChatMessage('user', rawPrompt);
+  const historyLenBeforeTurn = conversationHistory.length;
+  appendChatMessage('user', rawPrompt, false, true, {
+    kind: 'user',
+    text: rawPrompt,
+    llmHistoryBeforeLen: historyLenBeforeTurn
+  });
 
   let promptForModel = rawPrompt;
   if (shareActiveTab && activeTabMeta?.url) {
@@ -839,7 +1102,6 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
   updateSendButtonState();
   await sendBg({ type: 'SET_AGENT_RUNNING', running: true }).catch(() => {});
 
-  const historyLenBeforeTurn = conversationHistory.length;
   const activity = createLiveActivityIndicator('Conectando ao Antigravity...');
   let activeToolIndex = -1;
   let activeToolCard: ReturnType<typeof renderToolCardElement> | null = null;
@@ -1026,10 +1288,43 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLButtonElement>('[data-open-view]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const view = btn.dataset.openView as 'painel' | 'policy' | 'bridge' | 'audit';
+      const view = btn.dataset.openView as 'painel' | 'policy' | 'bridge' | 'audit' | 'skills';
       closeMenu();
+      if (view === 'skills') renderSkillsList();
       showView(view);
     });
+  });
+
+  el<HTMLButtonElement>('btn-cancel-skill').addEventListener('click', () => {
+    editingSkillId = null;
+    showView('chat');
+  });
+
+  el<HTMLButtonElement>('btn-save-skill').addEventListener('click', async () => {
+    const name = el<HTMLInputElement>('skill-name-input').value.trim();
+    const prompt = el<HTMLTextAreaElement>('skill-prompt-input').value.trim();
+    const feedback = el<HTMLDivElement>('skill-feedback');
+    if (!name || !prompt) {
+      feedback.textContent = 'Preencha o nome e as instrucoes da habilidade.';
+      return;
+    }
+
+    if (editingSkillId) {
+      savedSkills = savedSkills.map((s) =>
+        s.id === editingSkillId ? { ...s, name, prompt, updatedAt: Date.now() } : s
+      );
+      editingSkillId = null;
+    } else {
+      savedSkills = [
+        { id: crypto.randomUUID(), name, prompt, updatedAt: Date.now() },
+        ...savedSkills
+      ];
+    }
+
+    await persistSkills();
+    el<HTMLInputElement>('skill-name-input').value = '';
+    el<HTMLTextAreaElement>('skill-prompt-input').value = '';
+    feedback.textContent = 'Habilidade salva com sucesso.';
   });
 
   document.querySelectorAll<HTMLButtonElement>('.chip-btn').forEach((chip) => {
@@ -1047,11 +1342,13 @@ function bindEvents(): void {
   const plusMenu = el<HTMLElement>('plus-menu');
   el<HTMLButtonElement>('btn-plus').addEventListener('click', (e) => {
     e.stopPropagation();
+    renderPlusSkillsMenu();
     plusMenu.classList.toggle('hidden');
   });
   document.addEventListener('click', () => {
     plusMenu.classList.add('hidden');
   });
+  el<HTMLButtonElement>('plus-open-skills').addEventListener('click', () => openAddSkillView());
   el<HTMLButtonElement>('plus-toggle-share').addEventListener('click', () => {
     shareActiveTab = !shareActiveTab;
     void refreshActiveTabLabel();
@@ -1064,6 +1361,12 @@ function bindEvents(): void {
     promptInput.style.height = 'auto';
     promptInput.style.height = `${Math.min(promptInput.scrollHeight, 110)}px`;
     updateSendButtonState();
+    if (promptInput.value === '/') {
+      renderPlusSkillsMenu();
+      plusMenu.classList.remove('hidden');
+    } else if (!promptInput.value.startsWith('/')) {
+      plusMenu.classList.add('hidden');
+    }
   });
   promptInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -1253,7 +1556,8 @@ function bindEvents(): void {
 async function init(): Promise<void> {
   const [data] = await Promise.all([
     sendBg<{ settings: ExtensionSettings; session: RuntimeSessionState }>({ type: 'GET_STATE' }),
-    loadSavedConversations()
+    loadSavedConversations(),
+    loadSavedSkills()
   ]);
 
   currentSettings = data.settings;
@@ -1261,6 +1565,8 @@ async function init(): Promise<void> {
 
   populateForms();
   renderRules();
+  renderSkillsList();
+  renderPlusSkillsMenu();
   renderAudit(currentSession.auditLog);
   renderApprovalBanner(currentSession.pendingApproval);
   renderStatus();

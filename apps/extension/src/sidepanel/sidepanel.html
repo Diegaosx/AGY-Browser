@@ -85,6 +85,9 @@
         <span>&lsaquo; Voltar</span>
       </button>
       <div class="menu-divider"></div>
+      <button class="menu-item" data-open-view="skills" type="button">
+        <span>Habilidades salvas</span>
+      </button>
       <button class="menu-item" data-open-view="painel" type="button">
         <span>Conexao Painel AGY (Token)</span>
       </button>
@@ -150,8 +153,11 @@
 
     <div id="chat-feed" class="chat-feed hidden"></div>
 
-    <!-- Popover rapido de @abas / acoes -->
+    <!-- Popover rapido de /habilidades e acoes -->
     <div id="plus-menu" class="plus-menu hidden">
+      <div id="plus-skills-section" class="plus-skills-section"></div>
+      <div class="menu-divider"></div>
+      <button id="plus-open-skills" class="plus-item" type="button">Gerenciar habilidades</button>
       <button id="plus-toggle-share" class="plus-item" type="button">Alternar compartilhamento da aba atual</button>
       <button id="plus-open-painel" class="plus-item" type="button">Configurar Token do Painel AGY</button>
       <button id="plus-open-policy" class="plus-item" type="button">Configurar Politicas por Dominio</button>
@@ -172,7 +178,7 @@
           <button id="btn-toggle-share" class="share-close" type="button" title="Ativar/desativar contexto da aba">&times;</button>
         </div>
 
-        <textarea id="prompt-input" rows="1" placeholder="Digite @ para adicionar contexto ou peca algo"></textarea>
+        <textarea id="prompt-input" rows="1" placeholder="Digite / para usar habilidades ou peca algo"></textarea>
 
         <div class="composer-bottom">
           <button id="btn-plus" class="composer-icon-btn" type="button" title="Opcoes rapidas" aria-label="Opcoes rapidas">
@@ -356,6 +362,33 @@
         <button id="btn-submit-legal" class="btn btn-primary btn-sm" type="button">Enviar Relato</button>
       </div>
       <div id="legal-feedback" class="feedback muted"></div>
+    </div>
+  </section>
+
+  <!-- Sub-view Habilidades Salvas -->
+  <section id="view-skills" class="sub-view hidden">
+    <div class="card">
+      <h3>Adicionar ou Editar Habilidade</h3>
+      <p class="muted">
+        As habilidades permitem reutilizar os comandos com facilidade em tarefas repetitivas.
+      </p>
+      <label class="field">
+        <span>Nome</span>
+        <input id="skill-name-input" type="text" placeholder="De um nome a habilidade" />
+      </label>
+      <label class="field">
+        <span>Instrucoes</span>
+        <textarea id="skill-prompt-input" rows="4" placeholder="Escreva o comando ou instrucoes..."></textarea>
+      </label>
+      <div class="row-actions">
+        <button id="btn-cancel-skill" class="btn btn-secondary btn-sm" type="button">Cancelar</button>
+        <button id="btn-save-skill" class="btn btn-primary btn-sm" type="button">Salvar</button>
+      </div>
+      <div id="skill-feedback" class="feedback muted"></div>
+    </div>
+    <div class="card">
+      <h3>Habilidades Salvas</h3>
+      <ul id="skills-list" class="list"></ul>
     </div>
   </section>
 

@@ -1022,6 +1022,299 @@ body {
   border-color: var(--accent);
 }
 
+/* Hover actions na mensagem do usuario */
+.msg-user-wrap {
+  align-self: flex-end;
+  max-width: 88%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.msg-user-wrap .msg-user {
+  max-width: 100%;
+}
+
+.user-hover-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+
+.msg-user-wrap:hover .user-hover-actions,
+.msg-user-wrap:focus-within .user-hover-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.user-edit-box {
+  width: 100%;
+  min-width: 240px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.user-edit-box textarea {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--text);
+  padding: 7px 9px;
+  font-family: inherit;
+  font-size: 13px;
+  resize: vertical;
+}
+
+.user-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* Formatação rica estilo Gemini (pilulas de fonte, listas circulares, cards de clima/KPI e followups) */
+.md-rich-root {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.md-body ul {
+  list-style-type: circle;
+}
+
+.md-source-pill {
+  display: inline-flex;
+  align-items: center;
+  background: var(--surface);
+  color: var(--muted) !important;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  text-decoration: none !important;
+  margin-left: 3px;
+  vertical-align: baseline;
+}
+
+.md-source-pill:hover {
+  background: var(--surface-hover);
+  color: var(--text) !important;
+}
+
+.md-figure {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.md-figure img {
+  width: 100%;
+  max-height: 220px;
+  object-fit: cover;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+}
+
+.md-figure figcaption {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-style: italic;
+}
+
+.rich-weather-card {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: var(--shadow-sm);
+}
+
+.weather-meta {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.weather-main-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.weather-temp {
+  font-size: 32px;
+  font-weight: 400;
+  letter-spacing: -0.5px;
+  color: var(--text);
+}
+
+.weather-cond-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.weather-condition {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.weather-submetrics {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.weather-hourly-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(46px, 1fr));
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid #f1f3f4;
+  text-align: center;
+}
+
+.weather-hour-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+}
+
+.weather-hour-time {
+  color: var(--muted);
+}
+
+.weather-hour-precip {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.weather-hour-temp {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.rich-kpi-card {
+  background: var(--surface);
+  border-radius: 14px;
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kpi-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.kpi-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.kpi-value {
+  font-size: 24px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.kpi-subtitle {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.followups-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.followups-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.followups-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+}
+
+.followup-card {
+  background: var(--surface);
+  border: none;
+  border-radius: 14px;
+  padding: 10px 12px;
+  text-align: left;
+  font-family: inherit;
+  font-size: 12.5px;
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.followup-card:hover {
+  background: var(--surface-hover);
+}
+
+.followup-arrow {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.plus-skills-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.skill-item-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.skill-item-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .hidden {
   display: none !important;
 }
