@@ -8,16 +8,99 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
-      <span class="brand-title">AGY Browser</span>
-      <span id="bridge-status" class="pill pill-off">MCP Offline</span>
+    <div class="topbar-left">
+      <button id="btn-back-chat" class="icon-btn hidden" type="button" title="Voltar ao chat" aria-label="Voltar ao chat">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M15 18l-6-6 6-6" />
+        </svg>
+      </button>
+      <span id="topbar-title" class="topbar-title">AGY Browser</span>
+      <span id="mode-pill" class="status-pill">Assistido</span>
+      <span id="bridge-pill" class="status-pill status-pill-muted hidden">MCP</span>
     </div>
-    <div class="topbar-actions">
-      <span id="mode-badge" class="pill pill-mode">Assistido</span>
-      <button id="btn-stop" class="btn btn-danger btn-sm" type="button">Stop</button>
+    <div class="topbar-right">
+      <button id="btn-new-chat" class="icon-btn hidden" type="button" title="Nova conversa" aria-label="Nova conversa">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path d="M12 20h9" />
+          <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z" />
+        </svg>
+      </button>
+      <button id="btn-menu" class="icon-btn" type="button" title="Menu" aria-label="Abrir menu">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+          <circle cx="12" cy="5" r="1.7" />
+          <circle cx="12" cy="12" r="1.7" />
+          <circle cx="12" cy="19" r="1.7" />
+        </svg>
+      </button>
     </div>
   </header>
 
+  <!-- Popover flutuante estilo Gemini -->
+  <div id="menu-backdrop" class="menu-backdrop hidden"></div>
+  <aside id="menu-popover" class="menu-popover hidden" role="menu">
+    <div id="menu-view-main" class="menu-view">
+      <button id="menu-popout" class="menu-item" type="button">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <path d="M15 4v16" />
+        </svg>
+        <span>Abrir conversa em outra janela</span>
+      </button>
+      <div class="menu-divider"></div>
+      <div id="menu-recent-list" class="menu-recent-list"></div>
+      <button id="menu-more-chats" class="menu-item menu-item-between hidden" type="button">
+        <span class="menu-item-left">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+            <circle cx="5" cy="12" r="1.6" />
+            <circle cx="12" cy="12" r="1.6" />
+            <circle cx="19" cy="12" r="1.6" />
+          </svg>
+          <span>Mais conversas</span>
+        </span>
+        <span class="chevron">&rsaquo;</span>
+      </button>
+      <div class="menu-divider"></div>
+      <button id="menu-open-settings" class="menu-item menu-item-between" type="button">
+        <span class="menu-item-left">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+          <span>Configuracoes e seguranca</span>
+        </span>
+        <span class="chevron">&rsaquo;</span>
+      </button>
+    </div>
+
+    <div id="menu-view-more" class="menu-view hidden">
+      <button id="menu-back-from-more" class="menu-item menu-back" type="button">
+        <span>&lsaquo; Voltar</span>
+      </button>
+      <div class="menu-divider"></div>
+      <div id="menu-all-chats" class="menu-all-chats"></div>
+    </div>
+
+    <div id="menu-view-settings" class="menu-view hidden">
+      <button id="menu-back-from-settings" class="menu-item menu-back" type="button">
+        <span>&lsaquo; Voltar</span>
+      </button>
+      <div class="menu-divider"></div>
+      <button class="menu-item" data-open-view="painel" type="button">
+        <span>Conexao Painel AGY (Token)</span>
+      </button>
+      <button class="menu-item" data-open-view="policy" type="button">
+        <span>Politicas por Dominio e Autonomia</span>
+      </button>
+      <button class="menu-item" data-open-view="bridge" type="button">
+        <span>Ponte MCP Hibrida</span>
+      </button>
+      <button class="menu-item" data-open-view="audit" type="button">
+        <span>Auditoria da Sessao</span>
+      </button>
+    </div>
+  </aside>
+
+  <!-- Banner de aprovacao assistida -->
   <section id="approval-banner" class="approval-banner hidden" aria-live="polite">
     <div class="approval-title">Aprovacao Necessaria</div>
     <div id="approval-summary" class="approval-summary"></div>
@@ -29,127 +112,199 @@
     </div>
   </section>
 
-  <nav class="tabs" role="tablist">
-    <button class="tab active" data-tab="agent" type="button">Agente</button>
-    <button class="tab" data-tab="policy" type="button">Politicas &amp; Ponte</button>
-    <button class="tab" data-tab="painel" type="button">Painel AGY</button>
-  </nav>
-
-  <main class="panels">
-    <section id="tab-agent" class="panel active">
-      <div id="chat-feed" class="chat-feed">
-        <div class="msg msg-system">
-          Conecte seu token na aba Painel AGY para rodar tarefas diretamente com o Antigravity, ou utilize o servidor MCP local na aba Politicas &amp; Ponte.
+  <!-- View Principal: Chat estilo Gemini -->
+  <main id="view-chat" class="main-view active">
+    <div id="hero-empty" class="hero-empty">
+      <div class="hero-center">
+        <div class="sparkle-mark" aria-hidden="true">
+          <svg viewBox="0 0 36 36" width="34" height="34">
+            <defs>
+              <linearGradient id="agySpark" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#4285f4" />
+                <stop offset="50%" stop-color="#34a853" />
+                <stop offset="100%" stop-color="#fbbc04" />
+              </linearGradient>
+            </defs>
+            <path fill="url(#agySpark)" d="M18 2c1.2 8.2 7.8 14.8 16 16-8.2 1.2-14.8 7.8-16 16-1.2-8.2-7.8-14.8-16-16 8.2-1.2 14.8-7.8 16-16z" />
+          </svg>
         </div>
+        <h1 class="hero-title">Ative sempre que precisar</h1>
+        <p id="hero-subtitle" class="hero-subtitle hidden">Configure seu token do Painel AGY no menu para comecar.</p>
       </div>
 
-      <div class="composer">
-        <div class="composer-meta">
-          <span id="active-model-label" class="muted">Modelo: gemini-4-hydrogen-high</span>
-          <button id="btn-clear-chat" class="link-btn" type="button">Limpar conversa</button>
-        </div>
-        <div class="composer-row">
-          <textarea id="prompt-input" rows="2" placeholder="Descreva o que o AGY Browser deve fazer nesta aba..."></textarea>
-          <button id="btn-send" class="btn btn-primary" type="button">Enviar</button>
-        </div>
+      <div id="suggestion-chips" class="suggestion-chips">
+        <button class="chip-btn" data-prompt="O que voce pode fazer nesta aba?" type="button">
+          <span class="chip-icon">&#10022;</span>
+          <span>O que voce pode fazer?</span>
+        </button>
+        <button class="chip-btn" data-prompt="Leia a pagina atual e resuma os pontos principais." type="button">
+          <span class="chip-icon">&#9737;</span>
+          <span>Resumir esta pagina</span>
+        </button>
+        <button class="chip-btn" data-prompt="Mapeie os principais botoes, links e formularios desta pagina." type="button">
+          <span class="chip-icon">&#9881;</span>
+          <span>Inspecionar elementos e formularios</span>
+        </button>
       </div>
-    </section>
+    </div>
 
-    <section id="tab-policy" class="panel">
-      <div class="card">
-        <h3>Modo de Autonomia</h3>
-        <select id="policy-mode">
-          <option value="assisted">Assistido (solicita aprovacao fora da allowlist)</option>
-          <option value="readonly">Somente Leitura (bloqueia cliques, forms e navegacao)</option>
-          <option value="autonomous">Autonomo (executa automaticamente salvo bloqueados)</option>
-        </select>
-      </div>
+    <div id="chat-feed" class="chat-feed hidden"></div>
 
-      <div class="card">
-        <div class="card-head">
-          <h3>Regras por Dominio</h3>
-          <button id="btn-add-current-host" class="btn btn-secondary btn-sm" type="button">Usar aba atual</button>
-        </div>
-        <div class="rule-form">
-          <input id="rule-pattern" type="text" placeholder="ex: github.com ou *.empresa.com" />
-          <select id="rule-action">
-            <option value="allow">Permitir</option>
-            <option value="ask">Perguntar</option>
-            <option value="block">Bloquear</option>
-          </select>
-          <button id="btn-add-rule" class="btn btn-primary btn-sm" type="button">Adicionar</button>
-        </div>
-        <ul id="rules-list" class="list"></ul>
-      </div>
+    <!-- Popover rapido de @abas / acoes -->
+    <div id="plus-menu" class="plus-menu hidden">
+      <button id="plus-toggle-share" class="plus-item" type="button">Alternar compartilhamento da aba atual</button>
+      <button id="plus-open-painel" class="plus-item" type="button">Configurar Token do Painel AGY</button>
+      <button id="plus-open-policy" class="plus-item" type="button">Configurar Politicas por Dominio</button>
+    </div>
 
-      <div class="card">
-        <div class="card-head">
-          <h3>Ponte MCP Hibrida</h3>
-          <button id="btn-toggle-bridge" class="btn btn-secondary btn-sm" type="button">Reconectar</button>
+    <footer class="composer-wrap">
+      <div class="composer-card">
+        <div id="share-bar" class="share-bar">
+          <div class="share-left">
+            <span class="share-globe" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M3 12h18M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18" />
+              </svg>
+            </span>
+            <span id="share-tab-label" class="share-label">Compartilhando aba atual</span>
+          </div>
+          <button id="btn-toggle-share" class="share-close" type="button" title="Ativar/desativar contexto da aba">&times;</button>
         </div>
-        <label class="field">
-          <span>Transporte</span>
-          <select id="bridge-transport">
-            <option value="hybrid">Hibrido (WebSocket Local + Native Fallback)</option>
-            <option value="websocket">WebSocket Local</option>
-            <option value="native">Native Messaging</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>WebSocket URL</span>
-          <input id="bridge-ws-url" type="text" placeholder="ws://127.0.0.1:17345" />
-        </label>
-        <label class="field">
-          <span>Token de Pareamento</span>
-          <input id="bridge-token" type="password" placeholder="Cole o token exibido pelo servidor MCP" />
-        </label>
-        <div id="bridge-error" class="error-text hidden"></div>
-        <button id="btn-save-bridge" class="btn btn-primary btn-sm" type="button">Salvar Ponte</button>
-      </div>
 
-      <div class="card">
-        <div class="card-head">
-          <h3>Auditoria Recente</h3>
-          <button id="btn-clear-audit" class="link-btn" type="button">Limpar</button>
-        </div>
-        <ul id="audit-list" class="list audit-list"></ul>
-      </div>
-    </section>
+        <textarea id="prompt-input" rows="1" placeholder="Digite @ para adicionar contexto ou peca algo"></textarea>
 
-    <section id="tab-painel" class="panel">
-      <div class="card">
-        <h3>Conexao com o Painel AGY</h3>
-        <p class="muted">
-          A extensao autentica com o token individual de cada usuario do painel e consome as cotas diretamente do cluster Antigravity.
-        </p>
-        <label class="field">
-          <span>URL Base do Painel AGY</span>
-          <input id="painel-url" type="text" placeholder="https://app.hubagy.com" />
-        </label>
-        <label class="field">
-          <span>Token de API do Usuario (agy_ide_live_... ou mcp_live_...)</span>
-          <input id="painel-token" type="password" placeholder="Cole seu token gerado em #gateway" />
-        </label>
-        <label class="field">
-          <span>Modelo Antigravity</span>
-          <select id="painel-model">
-            <option value="gemini-4-hydrogen-low">Gemini 4 Hydrogen (Low)</option>
-            <option value="gemini-4-hydrogen-medium">Gemini 4 Hydrogen (Medium)</option>
-            <option value="gemini-4-hydrogen-high" selected>Gemini 4 Hydrogen (High)</option>
-            <option value="gemini-4-hydrogen-xhigh">Gemini 4 Hydrogen (Extra High)</option>
-            <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
-            <option value="gemini-3.8-flash-high">Gemini 3.8 Flash (High)</option>
-            <option value="claude-opus-5.5">Beta Opus 5.5</option>
-          </select>
-        </label>
-        <div class="row-actions">
-          <button id="btn-test-painel" class="btn btn-secondary btn-sm" type="button">Testar e Carregar Modelos</button>
-          <button id="btn-save-painel" class="btn btn-primary btn-sm" type="button">Salvar Credenciais</button>
+        <div class="composer-bottom">
+          <button id="btn-plus" class="composer-icon-btn" type="button" title="Opcoes rapidas" aria-label="Opcoes rapidas">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </button>
+
+          <div class="composer-controls">
+            <select id="inline-model-select" class="model-pill-select" aria-label="Selecionar modelo">
+              <option value="gemini-4-hydrogen-low">Hydrogen Low</option>
+              <option value="gemini-4-hydrogen-medium">Hydrogen Medium</option>
+              <option value="gemini-4-hydrogen-high">Hydrogen High</option>
+              <option value="gemini-4-hydrogen-xhigh">Hydrogen Extra High</option>
+              <option value="gemini-3.8-flash">3.8 Flash</option>
+              <option value="gemini-3.8-flash-high">3.8 Flash High</option>
+              <option value="claude-opus-5.5">Opus 5.5</option>
+            </select>
+
+            <button id="btn-send-or-stop" class="send-circle-btn" type="button" title="Enviar" aria-label="Enviar">
+              <svg id="icon-send" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2">
+                <path d="M12 19V5M5 12l7-7 7 7" />
+              </svg>
+              <svg id="icon-stop" class="hidden" viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+                <rect x="6" y="6" width="12" height="12" rx="2" />
+              </svg>
+            </button>
+          </div>
         </div>
-        <div id="painel-feedback" class="feedback muted"></div>
       </div>
-    </section>
+    </footer>
   </main>
+
+  <!-- Views de Configuracao (abertas pelo menu ⋮) -->
+  <section id="view-painel" class="sub-view hidden">
+    <div class="card">
+      <h3>Conexao com o Painel AGY</h3>
+      <p class="muted">
+        A extensao autentica com o token individual de cada usuario em <code>https://app.hubagy.com/#gateway</code>.
+      </p>
+      <label class="field">
+        <span>URL Base do Painel AGY</span>
+        <input id="painel-url" type="text" placeholder="https://app.hubagy.com" />
+      </label>
+      <label class="field">
+        <span>Token de API do Usuario (agy_ide_live_... ou mcp_live_...)</span>
+        <input id="painel-token" type="password" placeholder="Cole seu token gerado em #gateway" />
+      </label>
+      <label class="field">
+        <span>Modelo Padrao</span>
+        <select id="painel-model">
+          <option value="gemini-4-hydrogen-low">Gemini 4 Hydrogen (Low)</option>
+          <option value="gemini-4-hydrogen-medium">Gemini 4 Hydrogen (Medium)</option>
+          <option value="gemini-4-hydrogen-high">Gemini 4 Hydrogen (High)</option>
+          <option value="gemini-4-hydrogen-xhigh">Gemini 4 Hydrogen (Extra High)</option>
+          <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
+          <option value="gemini-3.8-flash-high">Gemini 3.8 Flash (High)</option>
+          <option value="claude-opus-5.5">Beta Opus 5.5</option>
+        </select>
+      </label>
+      <div class="row-actions">
+        <button id="btn-test-painel" class="btn btn-secondary btn-sm" type="button">Testar e Carregar Modelos</button>
+        <button id="btn-save-painel" class="btn btn-primary btn-sm" type="button">Salvar Credenciais</button>
+      </div>
+      <div id="painel-feedback" class="feedback muted"></div>
+    </div>
+  </section>
+
+  <section id="view-policy" class="sub-view hidden">
+    <div class="card">
+      <h3>Modo de Autonomia</h3>
+      <select id="policy-mode">
+        <option value="assisted">Assistido (solicita aprovacao fora da allowlist)</option>
+        <option value="readonly">Somente Leitura (bloqueia cliques, forms e navegacao)</option>
+        <option value="autonomous">Autonomo (executa automaticamente salvo bloqueados)</option>
+      </select>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h3>Regras por Dominio</h3>
+        <button id="btn-add-current-host" class="btn btn-secondary btn-sm" type="button">Usar aba atual</button>
+      </div>
+      <div class="rule-form">
+        <input id="rule-pattern" type="text" placeholder="ex: github.com ou *.empresa.com" />
+        <select id="rule-action">
+          <option value="allow">Permitir</option>
+          <option value="ask">Perguntar</option>
+          <option value="block">Bloquear</option>
+        </select>
+        <button id="btn-add-rule" class="btn btn-primary btn-sm" type="button">Adicionar</button>
+      </div>
+      <ul id="rules-list" class="list"></ul>
+    </div>
+  </section>
+
+  <section id="view-bridge" class="sub-view hidden">
+    <div class="card">
+      <div class="card-head">
+        <h3>Ponte MCP Hibrida</h3>
+        <button id="btn-toggle-bridge" class="btn btn-secondary btn-sm" type="button">Reconectar</button>
+      </div>
+      <label class="field">
+        <span>Transporte</span>
+        <select id="bridge-transport">
+          <option value="hybrid">Hibrido (WebSocket Local + Native Fallback)</option>
+          <option value="websocket">WebSocket Local</option>
+          <option value="native">Native Messaging</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>WebSocket URL</span>
+        <input id="bridge-ws-url" type="text" placeholder="ws://127.0.0.1:17345" />
+      </label>
+      <label class="field">
+        <span>Token de Pareamento</span>
+        <input id="bridge-token" type="password" placeholder="Cole o token exibido pelo servidor MCP" />
+      </label>
+      <div id="bridge-error" class="error-text hidden"></div>
+      <button id="btn-save-bridge" class="btn btn-primary btn-sm" type="button">Salvar Ponte</button>
+    </div>
+  </section>
+
+  <section id="view-audit" class="sub-view hidden">
+    <div class="card">
+      <div class="card-head">
+        <h3>Auditoria Recente</h3>
+        <button id="btn-clear-audit" class="link-btn" type="button">Limpar</button>
+      </div>
+      <ul id="audit-list" class="list audit-list"></ul>
+    </div>
+  </section>
 
   <script type="module" src="sidepanel.js"></script>
 </body>

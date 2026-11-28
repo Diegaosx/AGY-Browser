@@ -16,10 +16,43 @@ import {
 } from './painel-agy-client.js';
 import { renderMarkdownToElement } from './markdown.js';
 
+interface UiChatItem {
+  kind: 'user' | 'assistant' | 'system' | 'tool';
+  text?: string;
+  isError?: boolean;
+  tool?: string;
+  args?: Record<string, unknown>;
+  toolOk?: boolean;
+  toolResult?: string;
+}
+
+interface SavedConversation {
+  id: string;
+  title: string;
+  updatedAt: number;
+  uiItems: UiChatItem[];
+  llmHistory: ChatMessage[];
+}
+
+const CONVERSATIONS_KEY = 'agy_conversations_v1';
+const MAX_SAVED_CONVERSATIONS = 25;
+
 let currentSettings: ExtensionSettings;
 let currentSession: RuntimeSessionState;
 let activeAbortController: AbortController | null = null;
-const conversationHistory: ChatMessage[] = [];
+let shareActiveTab = true;
+let activeTabMeta: { title: string; url: string } | null = null;
+
+let activeConversationId: string = crypto.randomUUID();
+let uiItems: UiChatItem[] = [];
+let conversationHistory: ChatMessage[] = [];
+let savedConversations: SavedConversation[] = [];
+
+function el<T extends Element = HTMLElement>(id: string): T {
+  const node = document.getElementById(id);
+  if (!node) throw new Error(`Elemento #${id} nao encontrado.`);
+  return node as unknown as T;
+}
 
 async function sendBg<T = unknown>(message: Record<string, unknown>): Promise<T> {
   const response = await chrome.runtime.sendMessage(message);
@@ -29,13 +62,102 @@ async function sendBg<T = unknown>(message: Record<string, unknown>): Promise<T>
   return response.data as T;
 }
 
-function el<T extends HTMLElement>(id: string): T {
-  const node = document.getElementById(id);
-  if (!node) throw new Error(`Elemento #${id} nao encontrado.`);
-  return node as T;
+async function loadSavedConversations(): Promise<void> {
+  const data = await chrome.storage.local.get(CONVERSATIONS_KEY);
+  const raw = data[CONVERSATIONS_KEY];
+  savedConversations = Array.isArray(raw) ? (raw as SavedConversation[]) : [];
 }
 
-function appendChatMessage(kind: 'user' | 'assistant' | 'system', text: string, isError = false): void {
+async function persistActiveConversation(): Promise<void> {
+  if (uiItems.length === 0) return;
+  const firstUser = uiItems.find((item) => item.kind === 'user')?.text || 'Conversa AGY Browser';
+  const title = firstUser.replace(/\s+/g, ' ').trim().slice(0, 48);
+
+  const entry: SavedConversation = {
+    id: activeConversationId,
+    title,
+    updatedAt: Date.now(),
+    uiItems: uiItems.slice(-80),
+    llmHistory: conversationHistory.slice(-40)
+  };
+
+  savedConversations = [
+    entry,
+    ...savedConversations.filter((c) => c.id !== activeConversationId)
+  ].slice(0, MAX_SAVED_CONVERSATIONS);
+
+  await chrome.storage.local.set({ [CONVERSATIONS_KEY]: savedConversations });
+  renderMenuConversations();
+}
+
+function showView(view: 'chat' | 'painel' | 'policy' | 'bridge' | 'audit'): void {
+  const titles: Record<typeof view, string> = {
+    chat: 'AGY Browser',
+    painel: 'Conexao Painel AGY',
+    policy: 'Politicas por Dominio',
+    bridge: 'Ponte MCP Hibrida',
+    audit: 'Auditoria da Sessao'
+  };
+
+  el<HTMLSpanElement>('topbar-title').textContent = titles[view];
+  el<HTMLButtonElement>('btn-back-chat').classList.toggle('hidden', view === 'chat');
+  el<HTMLElement>('view-chat').classList.toggle('hidden', view !== 'chat');
+
+  (['painel', 'policy', 'bridge', 'audit'] as const).forEach((name) => {
+    el<HTMLElement>(`view-${name}`).classList.toggle('hidden', view !== name);
+  });
+
+  updateTopbarChatControls();
+}
+
+function updateTopbarChatControls(): void {
+  const inChat = !el<HTMLElement>('view-chat').classList.contains('hidden');
+  el<HTMLButtonElement>('btn-new-chat').classList.toggle('hidden', !inChat || uiItems.length === 0);
+}
+
+function syncHeroVsFeed(): void {
+  const hasMessages = uiItems.length > 0;
+  el<HTMLElement>('hero-empty').classList.toggle('hidden', hasMessages);
+  el<HTMLElement>('chat-feed').classList.toggle('hidden', !hasMessages);
+  el<HTMLParagraphElement>('hero-subtitle').classList.toggle(
+    'hidden',
+    Boolean(currentSettings.painelAgy.apiToken.trim())
+  );
+  updateTopbarChatControls();
+}
+
+function updateSendButtonState(): void {
+  const btn = el<HTMLButtonElement>('btn-send-or-stop');
+  const iconSend = el<SVGElement>('icon-send');
+  const iconStop = el<SVGElement>('icon-stop');
+  const hasText = Boolean(el<HTMLTextAreaElement>('prompt-input').value.trim());
+
+  if (activeAbortController) {
+    btn.classList.remove('ready');
+    btn.classList.add('stopping');
+    btn.title = 'Parar execucao';
+    iconSend.classList.add('hidden');
+    iconStop.classList.remove('hidden');
+  } else {
+    btn.classList.remove('stopping');
+    btn.classList.toggle('ready', hasText);
+    btn.title = 'Enviar';
+    iconSend.classList.remove('hidden');
+    iconStop.classList.add('hidden');
+  }
+}
+
+function appendChatMessage(
+  kind: 'user' | 'assistant' | 'system',
+  text: string,
+  isError = false,
+  record = true
+): void {
+  if (record) {
+    uiItems.push({ kind, text, isError });
+    syncHeroVsFeed();
+  }
+
   const feed = el<HTMLDivElement>('chat-feed');
   const div = document.createElement('div');
   div.className = `msg msg-${kind}${isError ? ' err' : ''}`;
@@ -53,7 +175,7 @@ function describeToolAction(tool: string, args: Record<string, unknown>): string
     case 'tabs_context':
       return 'Verificando abas visiveis';
     case 'tabs_create':
-      return `Abrindo nova aba${typeof args.url === 'string' && args.url ? ` (${args.url.slice(0, 42)})` : ''}`;
+      return `Abrindo nova aba${typeof args.url === 'string' && args.url ? ` (${args.url.slice(0, 38)})` : ''}`;
     case 'tabs_close':
       return 'Fechando aba';
     case 'navigate': {
@@ -83,7 +205,7 @@ function describeToolAction(tool: string, args: Record<string, unknown>): string
 }
 
 function formatToolResultStatus(tool: string, ok: boolean, summary: string): string {
-  if (!ok) return `Erro: ${summary.slice(0, 80)}`;
+  if (!ok) return `Erro: ${summary.slice(0, 72)}`;
   try {
     const parsed = JSON.parse(summary) as Record<string, unknown>;
     if (tool === 'tabs_context' && Array.isArray(parsed.tabs)) {
@@ -101,10 +223,16 @@ function formatToolResultStatus(tool: string, ok: boolean, summary: string): str
   return 'Concluido';
 }
 
-function createToolCard(tool: string, args: Record<string, unknown>) {
+function renderToolCardElement(
+  tool: string,
+  args: Record<string, unknown>,
+  finished?: { ok: boolean; rawResult: string }
+) {
   const feed = el<HTMLDivElement>('chat-feed');
   const details = document.createElement('details');
-  details.className = 'tool-card running';
+  details.className = finished
+    ? `tool-card${finished.ok ? '' : ' err'}`
+    : 'tool-card running';
 
   const summary = document.createElement('summary');
   const title = document.createElement('span');
@@ -113,14 +241,18 @@ function createToolCard(tool: string, args: Record<string, unknown>) {
 
   const status = document.createElement('span');
   status.className = 'tool-status';
-  status.textContent = 'Executando...';
+  status.textContent = finished
+    ? formatToolResultStatus(tool, finished.ok, finished.rawResult)
+    : 'Executando...';
 
   summary.appendChild(title);
   summary.appendChild(status);
 
   const detail = document.createElement('pre');
   detail.className = 'tool-detail';
-  detail.textContent = `Parametros:\n${JSON.stringify(args, null, 2)}`;
+  detail.textContent = `Parametros:\n${JSON.stringify(args, null, 2)}${
+    finished ? `\n\nResultado:\n${finished.rawResult.slice(0, 600)}` : ''
+  }`;
 
   details.appendChild(summary);
   details.appendChild(detail);
@@ -145,20 +277,21 @@ function createLiveActivityIndicator(initialText: string) {
   const head = document.createElement('div');
   head.className = 'live-activity-head';
 
-  const left = document.createElement('div');
-  left.className = 'live-activity-left';
-  const dot = document.createElement('span');
-  dot.className = 'pulse-dot';
+  const dots = document.createElement('div');
+  dots.className = 'thinking-dots';
+  dots.appendChild(document.createElement('span'));
+  dots.appendChild(document.createElement('span'));
+  dots.appendChild(document.createElement('span'));
+
   const label = document.createElement('span');
   label.textContent = initialText;
-  left.appendChild(dot);
-  left.appendChild(label);
 
   const timerEl = document.createElement('span');
   timerEl.className = 'live-timer';
   timerEl.textContent = '0s';
 
-  head.appendChild(left);
+  head.appendChild(dots);
+  head.appendChild(label);
   head.appendChild(timerEl);
   box.appendChild(head);
 
@@ -197,27 +330,47 @@ function createLiveActivityIndicator(initialText: string) {
   };
 }
 
-function renderStatus(): void {
-  const bridgeBadge = el<HTMLSpanElement>('bridge-status');
-  if (currentSession.bridgeConnected) {
-    bridgeBadge.textContent =
-      currentSession.bridgeTransport === 'native' ? 'MCP Native' : 'MCP WebSocket';
-    bridgeBadge.className = 'pill pill-ok';
-  } else {
-    bridgeBadge.textContent = 'MCP Offline';
-    bridgeBadge.className = 'pill pill-off';
+async function refreshActiveTabLabel(): Promise<void> {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (tab?.url && !tab.url.startsWith('chrome://') && !tab.url.startsWith('chrome-extension://')) {
+      activeTabMeta = { title: tab.title || tab.url, url: tab.url };
+    } else {
+      activeTabMeta = tab?.title ? { title: tab.title, url: '' } : null;
+    }
+  } catch {
+    activeTabMeta = null;
   }
 
-  const modeBadge = el<HTMLSpanElement>('mode-badge');
+  const bar = el<HTMLDivElement>('share-bar');
+  const label = el<HTMLSpanElement>('share-tab-label');
+  bar.classList.toggle('paused', !shareActiveTab);
+
+  if (!shareActiveTab) {
+    label.textContent = 'Compartilhamento da aba pausado';
+  } else if (activeTabMeta?.title) {
+    label.textContent = `Compartilhando "${activeTabMeta.title}"`;
+  } else {
+    label.textContent = 'Compartilhando aba atual';
+  }
+}
+
+function renderStatus(): void {
+  const bridgePill = el<HTMLSpanElement>('bridge-pill');
+  if (currentSession.bridgeConnected) {
+    bridgePill.textContent = currentSession.bridgeTransport === 'native' ? 'MCP Native' : 'MCP Ativo';
+    bridgePill.className = 'status-pill status-pill-ok';
+    bridgePill.classList.remove('hidden');
+  } else {
+    bridgePill.classList.add('hidden');
+  }
+
   const modeLabel: Record<AutonomyMode, string> = {
     assisted: 'Assistido',
     readonly: 'Somente Leitura',
     autonomous: 'Autonomo'
   };
-  modeBadge.textContent = modeLabel[currentSettings.policy.mode];
-
-  el<HTMLSpanElement>('active-model-label').textContent =
-    `Modelo: ${currentSettings.painelAgy.selectedModel || 'gemini-4-hydrogen-high'}`;
+  el<HTMLSpanElement>('mode-pill').textContent = modeLabel[currentSettings.policy.mode];
 
   const errBox = el<HTMLDivElement>('bridge-error');
   if (currentSession.lastBridgeError && !currentSession.bridgeConnected) {
@@ -303,46 +456,158 @@ function renderAudit(entries: AuditEntry[]): void {
   }
 }
 
+function syncModelSelects(selectedModel: string): void {
+  for (const id of ['inline-model-select', 'painel-model']) {
+    const select = el<HTMLSelectElement>(id);
+    if (selectedModel && !Array.from(select.options).some((o) => o.value === selectedModel)) {
+      const opt = document.createElement('option');
+      opt.value = selectedModel;
+      opt.textContent = selectedModel;
+      select.appendChild(opt);
+    }
+    select.value = selectedModel;
+  }
+}
+
 function populateForms(): void {
   el<HTMLSelectElement>('policy-mode').value = currentSettings.policy.mode;
   el<HTMLSelectElement>('bridge-transport').value = currentSettings.bridge.transport;
   el<HTMLInputElement>('bridge-ws-url').value = currentSettings.bridge.wsUrl;
   el<HTMLInputElement>('bridge-token').value = currentSettings.bridge.pairingToken;
-
   el<HTMLInputElement>('painel-url').value = currentSettings.painelAgy.baseUrl;
   el<HTMLInputElement>('painel-token').value = currentSettings.painelAgy.apiToken;
-  const modelSelect = el<HTMLSelectElement>('painel-model');
-  const wanted = currentSettings.painelAgy.selectedModel;
-  if (wanted && !Array.from(modelSelect.options).some((o) => o.value === wanted)) {
-    const opt = document.createElement('option');
-    opt.value = wanted;
-    opt.textContent = wanted;
-    modelSelect.appendChild(opt);
-  }
-  modelSelect.value = wanted;
+  syncModelSelects(currentSettings.painelAgy.selectedModel);
 }
 
-async function handleSendPrompt(): Promise<void> {
+function closeMenu(): void {
+  el<HTMLElement>('menu-backdrop').classList.add('hidden');
+  el<HTMLElement>('menu-popover').classList.add('hidden');
+  el<HTMLElement>('menu-view-main').classList.remove('hidden');
+  el<HTMLElement>('menu-view-more').classList.add('hidden');
+  el<HTMLElement>('menu-view-settings').classList.add('hidden');
+}
+
+function openMenu(): void {
+  renderMenuConversations();
+  el<HTMLElement>('menu-backdrop').classList.remove('hidden');
+  el<HTMLElement>('menu-popover').classList.remove('hidden');
+  el<HTMLElement>('menu-view-main').classList.remove('hidden');
+  el<HTMLElement>('menu-view-more').classList.add('hidden');
+  el<HTMLElement>('menu-view-settings').classList.add('hidden');
+}
+
+function loadConversation(conv: SavedConversation): void {
+  if (activeAbortController) return;
+  activeConversationId = conv.id;
+  uiItems = conv.uiItems.map((x) => ({ ...x }));
+  conversationHistory = conv.llmHistory.map((m) => ({ ...m }));
+
+  const feed = el<HTMLDivElement>('chat-feed');
+  feed.innerHTML = '';
+
+  for (const item of uiItems) {
+    if (item.kind === 'tool' && item.tool) {
+      renderToolCardElement(item.tool, item.args || {}, {
+        ok: item.toolOk !== false,
+        rawResult: item.toolResult || ''
+      });
+    } else if (item.kind !== 'tool' && item.text) {
+      appendChatMessage(item.kind, item.text, Boolean(item.isError), false);
+    }
+  }
+
+  syncHeroVsFeed();
+  showView('chat');
+  closeMenu();
+}
+
+function startNewConversation(): void {
+  if (activeAbortController) return;
+  activeConversationId = crypto.randomUUID();
+  uiItems = [];
+  conversationHistory = [];
+  el<HTMLDivElement>('chat-feed').innerHTML = '';
+  syncHeroVsFeed();
+  showView('chat');
+}
+
+function createMenuConversationButton(conv: SavedConversation): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'menu-item menu-recent-item';
+
+  const icon = document.createElement('span');
+  icon.textContent = '=';
+  icon.className = 'muted';
+
+  const label = document.createElement('span');
+  label.className = 'menu-recent-label';
+  label.textContent = conv.title;
+
+  btn.appendChild(icon);
+  btn.appendChild(label);
+  btn.addEventListener('click', () => loadConversation(conv));
+  return btn;
+}
+
+function renderMenuConversations(): void {
+  const recentContainer = el<HTMLDivElement>('menu-recent-list');
+  const allContainer = el<HTMLDivElement>('menu-all-chats');
+  const moreBtn = el<HTMLButtonElement>('menu-more-chats');
+
+  recentContainer.innerHTML = '';
+  allContainer.innerHTML = '';
+
+  if (savedConversations.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'menu-item muted';
+    empty.textContent = 'Nenhuma conversa recente';
+    recentContainer.appendChild(empty);
+    moreBtn.classList.add('hidden');
+    return;
+  }
+
+  for (const conv of savedConversations.slice(0, 5)) {
+    recentContainer.appendChild(createMenuConversationButton(conv));
+  }
+
+  for (const conv of savedConversations) {
+    allContainer.appendChild(createMenuConversationButton(conv));
+  }
+
+  moreBtn.classList.toggle('hidden', savedConversations.length <= 5);
+}
+
+async function handleSendPrompt(overrideText?: string): Promise<void> {
   const input = el<HTMLTextAreaElement>('prompt-input');
-  const prompt = input.value.trim();
-  if (!prompt || activeAbortController) return;
+  const rawPrompt = (overrideText ?? input.value).trim();
+  if (!rawPrompt || activeAbortController) return;
 
-  input.value = '';
-  appendChatMessage('user', prompt);
+  if (!overrideText) {
+    input.value = '';
+    input.style.height = 'auto';
+  }
+  updateSendButtonState();
 
-  const sendBtn = el<HTMLButtonElement>('btn-send');
-  sendBtn.disabled = true;
-  sendBtn.textContent = 'Enviando...';
+  appendChatMessage('user', rawPrompt);
+
+  let promptForModel = rawPrompt;
+  if (shareActiveTab && activeTabMeta?.url) {
+    promptForModel = `[Contexto da aba ativa atual: "${activeTabMeta.title}" (${activeTabMeta.url})]\n\n${rawPrompt}`;
+  }
+
   activeAbortController = new AbortController();
+  updateSendButtonState();
   await sendBg({ type: 'SET_AGENT_RUNNING', running: true }).catch(() => {});
 
   const activity = createLiveActivityIndicator('Conectando ao Antigravity...');
-  let activeToolCard: ReturnType<typeof createToolCard> | null = null;
+  let activeToolIndex = -1;
+  let activeToolCard: ReturnType<typeof renderToolCardElement> | null = null;
 
   try {
     await runPainelAgyAgentLoop(
       currentSettings.painelAgy,
-      prompt,
+      promptForModel,
       {
         signal: activeAbortController.signal,
         onPhaseChange: (phase) => activity.setPhase(phase),
@@ -351,11 +616,18 @@ async function handleSendPrompt(): Promise<void> {
           appendChatMessage('assistant', text);
         },
         onToolStart: (tool, args) => {
-          activeToolCard = createToolCard(tool, args);
+          uiItems.push({ kind: 'tool', tool, args });
+          activeToolIndex = uiItems.length - 1;
+          activeToolCard = renderToolCardElement(tool, args);
         },
         onToolResult: (_tool, ok, summary) => {
           activeToolCard?.finish(ok, summary);
+          if (activeToolIndex >= 0 && uiItems[activeToolIndex]) {
+            uiItems[activeToolIndex].toolOk = ok;
+            uiItems[activeToolIndex].toolResult = summary;
+          }
           activeToolCard = null;
+          activeToolIndex = -1;
         },
         executeTool: async (tool, args) => {
           return await sendBg({ type: 'RUN_TOOL', tool, args });
@@ -363,55 +635,131 @@ async function handleSendPrompt(): Promise<void> {
       },
       conversationHistory
     );
+    await persistActiveConversation();
   } catch (err) {
     appendChatMessage('system', err instanceof Error ? err.message : String(err), true);
+    await persistActiveConversation();
   } finally {
     activity.remove();
     activeAbortController = null;
-    sendBtn.disabled = false;
-    sendBtn.textContent = 'Enviar';
+    updateSendButtonState();
     await sendBg({ type: 'SET_AGENT_RUNNING', running: false }).catch(() => {});
   }
 }
 
-function setupTabs(): void {
-  const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('.tab'));
-  tabs.forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const target = btn.dataset.tab;
-      tabs.forEach((b) => b.classList.toggle('active', b === btn));
-      document.querySelectorAll<HTMLElement>('.panel').forEach((panel) => {
-        panel.classList.toggle('active', panel.id === `tab-${target}`);
-      });
-    });
-  });
+async function handleEmergencyStop(): Promise<void> {
+  activeAbortController?.abort();
+  currentSession = await sendBg<RuntimeSessionState>({ type: 'EMERGENCY_STOP' });
+  renderApprovalBanner(null);
+  renderStatus();
+  updateSendButtonState();
+  appendChatMessage('system', 'Execucao interrompida pelo usuario.');
 }
 
 function bindEvents(): void {
-  setupTabs();
+  el<HTMLButtonElement>('btn-back-chat').addEventListener('click', () => showView('chat'));
+  el<HTMLButtonElement>('btn-new-chat').addEventListener('click', () => startNewConversation());
 
-  el<HTMLButtonElement>('btn-send').addEventListener('click', () => {
-    void handleSendPrompt();
+  el<HTMLButtonElement>('btn-menu').addEventListener('click', () => {
+    const isHidden = el<HTMLElement>('menu-popover').classList.contains('hidden');
+    if (isHidden) openMenu();
+    else closeMenu();
+  });
+  el<HTMLElement>('menu-backdrop').addEventListener('click', closeMenu);
+
+  el<HTMLButtonElement>('menu-popout').addEventListener('click', async () => {
+    closeMenu();
+    await chrome.windows.create({
+      url: chrome.runtime.getURL('sidepanel/sidepanel.html'),
+      type: 'popup',
+      width: 430,
+      height: 740
+    });
   });
 
-  el<HTMLTextAreaElement>('prompt-input').addEventListener('keydown', (e) => {
+  el<HTMLButtonElement>('menu-more-chats').addEventListener('click', () => {
+    el<HTMLElement>('menu-view-main').classList.add('hidden');
+    el<HTMLElement>('menu-view-more').classList.remove('hidden');
+  });
+
+  el<HTMLButtonElement>('menu-back-from-more').addEventListener('click', () => {
+    el<HTMLElement>('menu-view-more').classList.add('hidden');
+    el<HTMLElement>('menu-view-main').classList.remove('hidden');
+  });
+
+  el<HTMLButtonElement>('menu-open-settings').addEventListener('click', () => {
+    el<HTMLElement>('menu-view-main').classList.add('hidden');
+    el<HTMLElement>('menu-view-settings').classList.remove('hidden');
+  });
+
+  el<HTMLButtonElement>('menu-back-from-settings').addEventListener('click', () => {
+    el<HTMLElement>('menu-view-settings').classList.add('hidden');
+    el<HTMLElement>('menu-view-main').classList.remove('hidden');
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-open-view]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const view = btn.dataset.openView as 'painel' | 'policy' | 'bridge' | 'audit';
+      closeMenu();
+      showView(view);
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('.chip-btn').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const prompt = chip.dataset.prompt;
+      if (prompt) void handleSendPrompt(prompt);
+    });
+  });
+
+  el<HTMLButtonElement>('btn-toggle-share').addEventListener('click', () => {
+    shareActiveTab = !shareActiveTab;
+    void refreshActiveTabLabel();
+  });
+
+  const plusMenu = el<HTMLElement>('plus-menu');
+  el<HTMLButtonElement>('btn-plus').addEventListener('click', (e) => {
+    e.stopPropagation();
+    plusMenu.classList.toggle('hidden');
+  });
+  document.addEventListener('click', () => {
+    plusMenu.classList.add('hidden');
+  });
+  el<HTMLButtonElement>('plus-toggle-share').addEventListener('click', () => {
+    shareActiveTab = !shareActiveTab;
+    void refreshActiveTabLabel();
+  });
+  el<HTMLButtonElement>('plus-open-painel').addEventListener('click', () => showView('painel'));
+  el<HTMLButtonElement>('plus-open-policy').addEventListener('click', () => showView('policy'));
+
+  const promptInput = el<HTMLTextAreaElement>('prompt-input');
+  promptInput.addEventListener('input', () => {
+    promptInput.style.height = 'auto';
+    promptInput.style.height = `${Math.min(promptInput.scrollHeight, 110)}px`;
+    updateSendButtonState();
+  });
+  promptInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       void handleSendPrompt();
     }
   });
 
-  el<HTMLButtonElement>('btn-clear-chat').addEventListener('click', () => {
-    conversationHistory.length = 0;
-    el<HTMLDivElement>('chat-feed').innerHTML = '';
+  el<HTMLButtonElement>('btn-send-or-stop').addEventListener('click', () => {
+    if (activeAbortController) {
+      void handleEmergencyStop();
+    } else {
+      void handleSendPrompt();
+    }
   });
 
-  el<HTMLButtonElement>('btn-stop').addEventListener('click', async () => {
-    activeAbortController?.abort();
-    currentSession = await sendBg<RuntimeSessionState>({ type: 'EMERGENCY_STOP' });
-    renderApprovalBanner(null);
-    renderStatus();
-    appendChatMessage('system', 'Execucao interrompida imediatamente.');
+  el<HTMLSelectElement>('inline-model-select').addEventListener('change', async (e) => {
+    const model = (e.target as HTMLSelectElement).value;
+    currentSettings = await sendBg<ExtensionSettings>({
+      type: 'SAVE_SETTINGS',
+      payload: { painelAgy: { ...currentSettings.painelAgy, selectedModel: model } }
+    });
+    syncModelSelects(model);
   });
 
   const bindApprovalBtn = (id: string, decision: 'approve_once' | 'allow_domain' | 'deny') => {
@@ -423,7 +771,6 @@ function bindEvents(): void {
       renderApprovalBanner(null);
     });
   };
-
   bindApprovalBtn('btn-approve-once', 'approve_once');
   bindApprovalBtn('btn-allow-domain', 'allow_domain');
   bindApprovalBtn('btn-deny', 'deny');
@@ -441,10 +788,9 @@ function bindEvents(): void {
     const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     if (!tab?.url) return;
     try {
-      const host = new URL(tab.url).hostname;
-      el<HTMLInputElement>('rule-pattern').value = host;
+      el<HTMLInputElement>('rule-pattern').value = new URL(tab.url).hostname;
     } catch {
-      // ignore non-http URLs
+      // ignore
     }
   });
 
@@ -495,18 +841,20 @@ function bindEvents(): void {
   });
 
   el<HTMLButtonElement>('btn-save-painel').addEventListener('click', async () => {
+    const selected = el<HTMLSelectElement>('painel-model').value;
     currentSettings = await sendBg<ExtensionSettings>({
       type: 'SAVE_SETTINGS',
       payload: {
         painelAgy: {
           baseUrl: el<HTMLInputElement>('painel-url').value.trim(),
           apiToken: el<HTMLInputElement>('painel-token').value.trim(),
-          selectedModel: el<HTMLSelectElement>('painel-model').value
+          selectedModel: selected
         }
       }
     });
+    syncModelSelects(selected);
+    syncHeroVsFeed();
     el<HTMLDivElement>('painel-feedback').textContent = 'Credenciais salvas com sucesso.';
-    renderStatus();
   });
 
   el<HTMLButtonElement>('btn-test-painel').addEventListener('click', async () => {
@@ -516,9 +864,6 @@ function bindEvents(): void {
     feedback.textContent = 'Conectando ao Painel AGY...';
     try {
       const remoteModels = await fetchPainelModels(baseUrl, apiToken);
-      const select = el<HTMLSelectElement>('painel-model');
-      const previousSelected = select.value;
-
       const merged = new Map<string, string>();
       for (const m of BUILTIN_PAINEL_MODELS) {
         merged.set(m.id, m.label || m.id);
@@ -529,21 +874,31 @@ function bindEvents(): void {
         }
       }
 
-      select.innerHTML = '';
-      for (const [id, label] of merged.entries()) {
-        const opt = document.createElement('option');
-        opt.value = id;
-        opt.textContent = label;
-        select.appendChild(opt);
+      for (const id of ['painel-model', 'inline-model-select']) {
+        const select = el<HTMLSelectElement>(id);
+        const prev = select.value;
+        select.innerHTML = '';
+        for (const [modelId, label] of merged.entries()) {
+          const opt = document.createElement('option');
+          opt.value = modelId;
+          opt.textContent = label;
+          select.appendChild(opt);
+        }
+        if (prev && merged.has(prev)) select.value = prev;
       }
 
-      if (previousSelected && merged.has(previousSelected)) {
-        select.value = previousSelected;
-      }
-
-      feedback.textContent = `Conexao OK. ${merged.size} modelos disponiveis (${remoteModels.length} do servidor).`;
+      feedback.textContent = `Conexao OK. ${merged.size} modelos disponiveis.`;
     } catch (err) {
       feedback.textContent = err instanceof Error ? err.message : String(err);
+    }
+  });
+
+  chrome.tabs.onActivated.addListener(() => {
+    void refreshActiveTabLabel();
+  });
+  chrome.tabs.onUpdated.addListener((_tabId, info) => {
+    if (info.title || info.status === 'complete') {
+      void refreshActiveTabLabel();
     }
   });
 
@@ -563,14 +918,17 @@ function bindEvents(): void {
       currentSettings = message.payload as ExtensionSettings;
       renderRules();
       renderStatus();
+      syncModelSelects(currentSettings.painelAgy.selectedModel);
     }
   });
 }
 
 async function init(): Promise<void> {
-  const data = await sendBg<{ settings: ExtensionSettings; session: RuntimeSessionState }>({
-    type: 'GET_STATE'
-  });
+  const [data] = await Promise.all([
+    sendBg<{ settings: ExtensionSettings; session: RuntimeSessionState }>({ type: 'GET_STATE' }),
+    loadSavedConversations()
+  ]);
+
   currentSettings = data.settings;
   currentSession = data.session;
 
@@ -579,6 +937,10 @@ async function init(): Promise<void> {
   renderAudit(currentSession.auditLog);
   renderApprovalBanner(currentSession.pendingApproval);
   renderStatus();
+  renderMenuConversations();
+  syncHeroVsFeed();
+  updateSendButtonState();
+  await refreshActiveTabLabel();
   bindEvents();
 }
 
