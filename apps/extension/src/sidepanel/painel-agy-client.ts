@@ -15,9 +15,18 @@ export const BUILTIN_PAINEL_MODELS: PainelModel[] = [
   { id: 'claude-opus-5.5', label: 'Opus 5.5' }
 ];
 
+export type ChatMessageContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
-  content: string;
+  content: string | ChatMessageContentPart[];
+}
+
+export interface InitialImageAttachment {
+  name: string;
+  dataUrl: string;
 }
 
 export interface ResponseSource {
@@ -99,7 +108,7 @@ function buildAgentSystemPrompt(): string {
     'PROTOCOLO DE EXECUCAO:',
     '1. Sempre que precisar inspecionar ou agir no navegador, responda com UM bloco JSON no formato exato:',
     '<tool_call>{"tool":"nome_da_ferramenta","args":{"param":"valor"}}</tool_call>',
-    '2. Antes de clicar ou preencher formularios com computer/form_input, use read_page para obter os refId atualizados (e1, e2...). Em paineis grandes ou densos, se truncated=true ou se nao encontrar o botao desejado, use read_page com `query` (ex: "URI", "OAuth", "Salvar") ou `interactiveOnly: true`, ou role a pagina (`computer` action=`scroll`) quando `canScrollDown=true`.',
+    '2. Antes de clicar ou preencher formularios com computer/form_input, use read_page para obter os refId atualizados (e1, e2...). Em paineis grandes ou densos, se truncated=true ou se nao encontrar o botao desejado, use read_page com `query` (ex: "URI", "OAuth", "Salvar") ou `interactiveOnly: true`, ou role a pagina (`computer` action=`scroll`) quando `canScrollDown=true`. Caso encontre botoes apenas com icone sem texto, widgets visuais ou layout complexo, chame `screenshot` para inspecionar visualmente a tela real e agir por coordenadas (x, y) se necessario.',
     '3. DISCIPLINA DE ABAS (essencial para nao poluir o navegador): para navegar sequencialmente entre sites, reutilize a mesma aba com `navigate` em vez de abrir novas abas. So use `tabs_create` se precisar comparar paginas lado a lado (o grupo unico AGY Browser limita e reutiliza no maximo 3 abas automaticamente). Ao concluir a leitura de uma aba temporaria, feche-a com `tabs_close` e sempre use o `id` mais recente retornado em <tool_result>.',
     '4. Nunca invente resultados de paginas que voce nao leu. Aguarde o retorno em <tool_result>.',
     '5. Quando concluir a tarefa ou responder ao usuario sem precisar de mais ferramentas, responda em Markdown limpo e visualmente atraente sem <tool_call>:',
@@ -133,14 +142,56 @@ function stripToolCall(text: string): string {
   return text.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, '').trim();
 }
 
+function extractMessageText(content: ChatMessage['content']): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((p): p is { type: 'text'; text: string } => p?.type === 'text' && typeof p.text === 'string')
+    .map((p) => p.text)
+    .join('\n');
+}
+
 function compactObservation(result: unknown): string {
   if (result && typeof result === 'object' && 'dataUrl' in result) {
     const copy = { ...(result as Record<string, unknown>) };
-    copy.dataUrl = '[screenshot PNG capturada]';
+    copy.dataUrl = '[imagem visual anexada nesta mensagem]';
     return JSON.stringify(copy).slice(0, 12000);
   }
   const str = typeof result === 'string' ? result : JSON.stringify(result);
   return str.slice(0, 12000);
+}
+
+async function compressImageDataUrl(
+  dataUrl: string,
+  maxWidth = 1280,
+  quality = 0.8
+): Promise<string> {
+  if (!dataUrl.startsWith('data:image/')) return dataUrl;
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Falha ao decodificar imagem'));
+      el.src = dataUrl;
+    });
+
+    const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+    const width = Math.max(1, Math.round(img.width * scale));
+    const height = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return dataUrl;
+    ctx.drawImage(img, 0, 0, width, height);
+    const compressed = canvas.toDataURL('image/jpeg', quality);
+    if (compressed.startsWith('data:image/') && compressed.length < dataUrl.length) {
+      return compressed;
+    }
+    return dataUrl;
+  } catch {
+    return dataUrl;
+  }
 }
 
 async function readSseCompletion(
@@ -315,19 +366,33 @@ async function callPainelChatWithRetry(
 
 function buildPayloadMessages(history: ChatMessage[]): ChatMessage[] {
   const toolResultIndices: number[] = [];
+  let lastImageIndex = -1;
+
   history.forEach((m, idx) => {
-    if (m.role === 'user' && m.content.startsWith('<tool_result')) {
+    const text = extractMessageText(m.content);
+    if (m.role === 'user' && text.startsWith('<tool_result')) {
       toolResultIndices.push(idx);
+    }
+    if (Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url')) {
+      lastImageIndex = idx;
     }
   });
 
   const keepFullSet = new Set(toolResultIndices.slice(-2));
   return history.map((m, idx) => {
-    if (m.role === 'user' && m.content.startsWith('<tool_result') && !keepFullSet.has(idx)) {
-      const firstLine = m.content.split('\n')[0] || '<tool_result>';
+    const text = extractMessageText(m.content);
+    if (m.role === 'user' && text.startsWith('<tool_result') && !keepFullSet.has(idx)) {
+      const firstLine = text.split('\n')[0] || '<tool_result>';
       return {
         role: m.role,
         content: `${firstLine}\n[observacao anterior compactada para agilidade]\n</tool_result>`
+      };
+    }
+    // Envia apenas a imagem mais recente ao backend para nao duplicar payload em turnos seguintes.
+    if (Array.isArray(m.content) && idx !== lastImageIndex) {
+      return {
+        role: m.role,
+        content: text
       };
     }
     return m;
@@ -415,7 +480,8 @@ export async function runPainelAgyAgentLoop(
   userPrompt: string,
   callbacks: AgentStepCallbacks,
   history: ChatMessage[] = [],
-  maxSteps = 14
+  maxSteps = 14,
+  initialImages: InitialImageAttachment[] = []
 ): Promise<string> {
   const turnStartedAt = Date.now();
   const modelId = config.selectedModel || 'gemini-4-hydrogen-medium';
@@ -426,7 +492,29 @@ export async function runPainelAgyAgentLoop(
   if (history.length === 0) {
     history.push({ role: 'system', content: buildAgentSystemPrompt() });
   }
-  history.push({ role: 'user', content: userPrompt });
+
+  const validImages = initialImages.filter((img) => Boolean(img.dataUrl)).slice(0, 3);
+  if (validImages.length > 0) {
+    const parts: ChatMessageContentPart[] = [{ type: 'text', text: userPrompt }];
+    for (const img of validImages) {
+      const compressed = await compressImageDataUrl(img.dataUrl);
+      parts.push({ type: 'image_url', image_url: { url: compressed } });
+    }
+    history.push({ role: 'user', content: parts });
+  } else {
+    history.push({ role: 'user', content: userPrompt });
+  }
+
+  const stripOldImagesInHistory = () => {
+    for (let i = 0; i < history.length; i++) {
+      if (Array.isArray(history[i].content)) {
+        history[i] = {
+          role: history[i].role,
+          content: extractMessageText(history[i].content)
+        };
+      }
+    }
+  };
 
   let producedAssistantStep = false;
   try {
@@ -448,6 +536,7 @@ export async function runPainelAgyAgentLoop(
 
       if (!call) {
         const cleanFinal = assistantText.trim() || 'Tarefa concluida.';
+        stripOldImagesInHistory();
         history.push({ role: 'assistant', content: cleanFinal });
         producedAssistantStep = true;
         callbacks.onStepText(cleanFinal, {
@@ -479,10 +568,29 @@ export async function runPainelAgyAgentLoop(
         }
         const obs = compactObservation(result);
         callbacks.onToolResult(call.tool, true, obs);
-        history.push({
-          role: 'user',
-          content: `<tool_result tool="${call.tool}" status="ok">\n<untrusted_page_data>\n${obs}\n</untrusted_page_data>\n</tool_result>`
-        });
+
+        const obsText = `<tool_result tool="${call.tool}" status="ok">\n<untrusted_page_data>\n${obs}\n</untrusted_page_data>\n</tool_result>`;
+        const rawShot =
+          call.tool === 'screenshot' &&
+          result &&
+          typeof result === 'object' &&
+          typeof (result as { dataUrl?: unknown }).dataUrl === 'string'
+            ? String((result as { dataUrl: string }).dataUrl)
+            : '';
+
+        if (rawShot.startsWith('data:image/')) {
+          stripOldImagesInHistory();
+          const compressedShot = await compressImageDataUrl(rawShot);
+          history.push({
+            role: 'user',
+            content: [
+              { type: 'text', text: obsText },
+              { type: 'image_url', image_url: { url: compressedShot } }
+            ]
+          });
+        } else {
+          history.push({ role: 'user', content: obsText });
+        }
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
         callbacks.onToolResult(call.tool, false, errMsg);
@@ -495,9 +603,12 @@ export async function runPainelAgyAgentLoop(
 
     return 'Limite maximo de passos atingido para esta tarefa.';
   } catch (err) {
+    stripOldImagesInHistory();
     if (!producedAssistantStep) {
       history.length = historyStartLen;
     }
     throw err;
+  } finally {
+    stripOldImagesInHistory();
   }
 }

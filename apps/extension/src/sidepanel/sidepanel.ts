@@ -1375,6 +1375,11 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
   let activeToolIndex = -1;
   let activeToolCard: ReturnType<typeof renderToolCardElement> | null = null;
 
+  const initialImages = attachmentsForTurn
+    .filter((a): a is ComposerAttachment & { dataUrl: string } => Boolean(a.dataUrl))
+    .slice(0, 3)
+    .map((a) => ({ name: a.name, dataUrl: a.dataUrl }));
+
   try {
     await runPainelAgyAgentLoop(
       currentSettings.painelAgy,
@@ -1411,7 +1416,9 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
           return await sendBg({ type: 'RUN_TOOL', tool, args });
         }
       },
-      conversationHistory
+      conversationHistory,
+      14,
+      initialImages
     );
     await persistActiveConversation();
   } catch (err) {
