@@ -240,7 +240,7 @@ export async function runPainelAgyAgentLoop(
     try {
       const result = await callbacks.executeTool(call.tool, call.args);
       const obs = compactObservation(result);
-      callbacks.onToolResult(call.tool, true, obs.slice(0, 240));
+      callbacks.onToolResult(call.tool, true, obs);
       messages.push({
         role: 'user',
         content: `<tool_result tool="${call.tool}" status="ok">\n${obs}\n</tool_result>`

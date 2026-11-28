@@ -180,8 +180,26 @@ async function handleSendPrompt(): Promise<void> {
       signal: activeAbortController.signal,
       onStepText: (text) => appendChatMessage('assistant', text),
       onToolStart: (tool, args) => appendChatMessage('tool', `Executando ${tool} ${JSON.stringify(args)}`),
-      onToolResult: (tool, ok, summary) =>
-        appendChatMessage('tool', `${tool} -> ${ok ? 'OK' : 'ERRO'}: ${summary}`, !ok),
+      onToolResult: (tool, ok, summary) => {
+        if (!ok) {
+          appendChatMessage('tool', `${tool} -> ERRO: ${summary}`, true);
+          return;
+        }
+        try {
+          const parsed = JSON.parse(summary) as Record<string, unknown>;
+          if (tool === 'tabs_context' && Array.isArray(parsed.tabs)) {
+            appendChatMessage('tool', `tabs_context -> OK (${parsed.tabs.length} aba(s) visiveis)`);
+            return;
+          }
+          if (tool === 'read_page' && typeof parsed.elementCount === 'number') {
+            appendChatMessage('tool', `read_page -> OK (${parsed.elementCount} elementos)`);
+            return;
+          }
+        } catch {
+          // Resumo textual ou truncado segue abaixo.
+        }
+        appendChatMessage('tool', `${tool} -> OK: ${summary.slice(0, 140)}`);
+      },
       executeTool: async (tool, args) => {
         return await sendBg({ type: 'RUN_TOOL', tool, args });
       }

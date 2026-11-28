@@ -1,5 +1,7 @@
 import {
+  PROTECTED_PROTOCOLS,
   evaluateToolPermission,
+  matchDomainPattern,
   parseUrlTarget,
   type AuditEntry,
   type PendingApproval
@@ -217,11 +219,29 @@ export async function executeTool(
     switch (toolName) {
       case 'tabs_context': {
         const currentWindowOnly = rawArgs.currentWindowOnly !== false;
+        const includeAllTabs = rawArgs.includeAllTabs === true;
+        const session = await getSessionState();
         const tabs = await chrome.tabs.query(currentWindowOnly ? { currentWindow: true } : {});
         const groups = await chrome.tabGroups.query(currentWindowOnly ? { windowId: chrome.windows.WINDOW_ID_CURRENT } : {});
         const groupMap = new Map(groups.map((g) => [g.id, { title: g.title || '', color: g.color }]));
+
+        const isRestrictedTab = (url?: string): boolean => {
+          const { protocol, hostname } = parseUrlTarget(url);
+          if (protocol && PROTECTED_PROTOCOLS.includes(protocol)) return true;
+          return settings.policy.rules.some(
+            (r) => r.action === 'block' && matchDomainPattern(hostname, r.pattern)
+          );
+        };
+
+        const visibleTabs = tabs.filter((t) => {
+          if (isRestrictedTab(t.url)) return false;
+          if (includeAllTabs) return true;
+          const inAgentGroup = session.tabGroupId !== null && t.groupId === session.tabGroupId;
+          return t.active || inAgentGroup;
+        });
+
         result = {
-          tabs: tabs.map((t) => ({
+          tabs: visibleTabs.map((t) => ({
             id: t.id,
             title: t.title,
             url: t.url,

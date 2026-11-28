@@ -14,12 +14,13 @@ export interface ToolDefinition {
 export const AGY_TOOLS: ToolDefinition[] = [
   {
     name: 'tabs_context',
-    description: 'Lista todas as abas abertas na janela atual, incluindo id, url, titulo, aba ativa e grupo.',
+    description: 'Lista a aba ativa e as abas do grupo AGY Browser na janela atual, omitindo abas internas ou bloqueadas por politica.',
     risk: 'read',
     inputSchema: {
       type: 'object',
       properties: {
-        currentWindowOnly: { type: 'boolean', description: 'Se true, lista apenas a janela atual (padrao true).' }
+        currentWindowOnly: { type: 'boolean', description: 'Se true, lista apenas a janela atual (padrao true).' },
+        includeAllTabs: { type: 'boolean', description: 'Se true, inclui outras abas nao restritas da janela (padrao false).' }
       }
     }
   },
