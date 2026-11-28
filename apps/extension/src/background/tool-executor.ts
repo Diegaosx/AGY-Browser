@@ -42,7 +42,17 @@ function notifySidePanel(type: string, payload?: unknown): void {
 
 async function resolveTargetTab(tabId?: unknown): Promise<chrome.tabs.Tab> {
   if (typeof tabId === 'number' && Number.isFinite(tabId)) {
-    return await chrome.tabs.get(tabId);
+    try {
+      return await chrome.tabs.get(tabId);
+    } catch {
+      const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      if (active?.id !== undefined) {
+        throw new Error(
+          `Aba ${tabId} nao existe mais. A aba ativa atual e tabId=${active.id} (${active.title || 'sem titulo'} - ${active.url || ''}). Repita usando este tabId.`
+        );
+      }
+      throw new Error(`Aba ${tabId} nao existe mais.`);
+    }
   }
   const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (!active || active.id === undefined) {

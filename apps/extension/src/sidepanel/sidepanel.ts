@@ -41,7 +41,7 @@ let currentSettings: ExtensionSettings;
 let currentSession: RuntimeSessionState;
 let activeAbortController: AbortController | null = null;
 let shareActiveTab = true;
-let activeTabMeta: { title: string; url: string } | null = null;
+let activeTabMeta: { id?: number; title: string; url: string } | null = null;
 
 let activeConversationId: string = crypto.randomUUID();
 let uiItems: UiChatItem[] = [];
@@ -334,9 +334,9 @@ async function refreshActiveTabLabel(): Promise<void> {
   try {
     const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     if (tab?.url && !tab.url.startsWith('chrome://') && !tab.url.startsWith('chrome-extension://')) {
-      activeTabMeta = { title: tab.title || tab.url, url: tab.url };
+      activeTabMeta = { id: tab.id, title: tab.title || tab.url, url: tab.url };
     } else {
-      activeTabMeta = tab?.title ? { title: tab.title, url: '' } : null;
+      activeTabMeta = tab?.title ? { id: tab.id, title: tab.title, url: '' } : null;
     }
   } catch {
     activeTabMeta = null;
@@ -593,7 +593,8 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
 
   let promptForModel = rawPrompt;
   if (shareActiveTab && activeTabMeta?.url) {
-    promptForModel = `[Contexto da aba ativa atual: "${activeTabMeta.title}" (${activeTabMeta.url})]\n\n${rawPrompt}`;
+    const idPart = activeTabMeta.id !== undefined ? `tabId=${activeTabMeta.id}, ` : '';
+    promptForModel = `[Contexto da aba ativa atual: ${idPart}titulo="${activeTabMeta.title}", url="${activeTabMeta.url}"]\n\n${rawPrompt}`;
   }
 
   activeAbortController = new AbortController();

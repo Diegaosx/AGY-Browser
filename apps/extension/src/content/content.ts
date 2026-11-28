@@ -82,16 +82,36 @@ function resolveLabel(el: HTMLElement): string | undefined {
 }
 
 function readPageTree(interactiveOnly = false, maxElements = 120) {
-  const candidates = Array.from(
-    document.querySelectorAll<HTMLElement>(
-      interactiveOnly
-        ? INTERACTIVE_SELECTOR
-        : `${INTERACTIVE_SELECTOR}, h1, h2, h3, h4, p, li, th, td`
-    )
-  );
+  const seen = new Set<HTMLElement>();
+  const orderedCandidates: HTMLElement[] = [];
+
+  const pushUnique = (nodes: Iterable<HTMLElement>) => {
+    for (const node of nodes) {
+      if (!seen.has(node)) {
+        seen.add(node);
+        orderedCandidates.push(node);
+      }
+    }
+  };
+
+  // 1. Prioriza elementos interativos dentro de modais/dialogos abertos (ex: Nova mensagem do Gmail).
+  const dialogs = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')
+  ).filter(isVisible);
+  for (const dialog of dialogs) {
+    pushUnique(dialog.querySelectorAll<HTMLElement>(INTERACTIVE_SELECTOR));
+  }
+
+  // 2. Demais elementos interativos da pagina.
+  pushUnique(document.querySelectorAll<HTMLElement>(INTERACTIVE_SELECTOR));
+
+  // 3. Conteudo textual estrutural apenas com o orcamento restante.
+  if (!interactiveOnly) {
+    pushUnique(document.querySelectorAll<HTMLElement>('h1, h2, h3, h4, p'));
+  }
 
   const elements: ExtractedElement[] = [];
-  for (const el of candidates) {
+  for (const el of orderedCandidates) {
     if (elements.length >= maxElements) break;
     if (!isVisible(el)) continue;
 
@@ -221,8 +241,20 @@ function applyFormInput(refId: string, value: string | boolean, submit = false) 
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
   } else if (el.isContentEditable) {
-    el.textContent = String(value);
-    el.dispatchEvent(new InputEvent('input', { bubbles: true, data: String(value) }));
+    const strValue = String(value);
+    const selection = window.getSelection();
+    if (selection) {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+    const inserted = document.execCommand?.('insertText', false, strValue);
+    if (!inserted) {
+      el.textContent = strValue;
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: strValue }));
+    }
+    el.dispatchEvent(new Event('change', { bubbles: true }));
   } else {
     throw new Error(`Elemento ${refId} (${el.tagName.toLowerCase()}) nao e um campo de formulario editavel.`);
   }

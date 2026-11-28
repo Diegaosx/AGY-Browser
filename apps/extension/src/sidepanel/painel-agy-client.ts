@@ -176,6 +176,15 @@ async function readSseCompletion(
   return fullText;
 }
 
+class HttpStatusError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string
+  ) {
+    super(message);
+  }
+}
+
 async function callPainelChat(
   config: PainelAgyConfig,
   messages: ChatMessage[],
@@ -206,7 +215,10 @@ async function callPainelChat(
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
-    throw new Error(`Erro Painel AGY (${response.status}): ${errText.slice(0, 300)}`);
+    throw new HttpStatusError(
+      response.status,
+      `Erro Painel AGY (${response.status}): ${errText.slice(0, 300)}`
+    );
   }
 
   const contentType = (response.headers.get('content-type') || '').toLowerCase();
@@ -226,6 +238,75 @@ async function callPainelChat(
   return payload.choices?.[0]?.message?.content || '';
 }
 
+function isTransientNetworkError(err: unknown): boolean {
+  if (err instanceof HttpStatusError) {
+    return err.status === 502 || err.status === 503 || err.status === 504;
+  }
+  if (err instanceof TypeError) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return msg.includes('failed to fetch') || msg.includes('networkerror') || msg.includes('err_network');
+}
+
+async function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) throw new Error('Execucao interrompida pelo usuario.');
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('Execucao interrompida pelo usuario.'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function callPainelChatWithRetry(
+  config: PainelAgyConfig,
+  messages: ChatMessage[],
+  callbacks: AgentStepCallbacks
+): Promise<string> {
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await callPainelChat(config, messages, callbacks.signal, callbacks.onStreamPreview);
+    } catch (err) {
+      if (callbacks.signal.aborted || attempt === maxAttempts || !isTransientNetworkError(err)) {
+        throw err;
+      }
+      callbacks.onPhaseChange?.(
+        `Conexao instavel com o Painel AGY. Tentando novamente (${attempt + 1}/${maxAttempts})...`
+      );
+      await sleepWithAbort(attempt * 2000, callbacks.signal);
+    }
+  }
+  throw new Error('Falha ao conectar ao Painel AGY.');
+}
+
+function buildPayloadMessages(history: ChatMessage[]): ChatMessage[] {
+  const toolResultIndices: number[] = [];
+  history.forEach((m, idx) => {
+    if (m.role === 'user' && m.content.startsWith('<tool_result')) {
+      toolResultIndices.push(idx);
+    }
+  });
+
+  const keepFullSet = new Set(toolResultIndices.slice(-2));
+  return history.map((m, idx) => {
+    if (m.role === 'user' && m.content.startsWith('<tool_result') && !keepFullSet.has(idx)) {
+      const firstLine = m.content.split('\n')[0] || '<tool_result>';
+      return {
+        role: m.role,
+        content: `${firstLine}\n[observacao anterior compactada para agilidade]\n</tool_result>`
+      };
+    }
+    return m;
+  });
+}
+
 export async function runPainelAgyAgentLoop(
   config: PainelAgyConfig,
   userPrompt: string,
@@ -233,61 +314,71 @@ export async function runPainelAgyAgentLoop(
   history: ChatMessage[] = [],
   maxSteps = 14
 ): Promise<string> {
+  const historyStartLen = history.length;
   if (history.length === 0) {
     history.push({ role: 'system', content: buildAgentSystemPrompt() });
   }
   history.push({ role: 'user', content: userPrompt });
 
-  for (let step = 0; step < maxSteps; step++) {
-    if (callbacks.signal.aborted) {
-      throw new Error('Execucao interrompida pelo usuario.');
+  let producedAssistantStep = false;
+  try {
+    for (let step = 0; step < maxSteps; step++) {
+      if (callbacks.signal.aborted) {
+        throw new Error('Execucao interrompida pelo usuario.');
+      }
+
+      callbacks.onPhaseChange?.(
+        step === 0 ? 'Pensando com o Antigravity...' : 'Analisando resultado e proximo passo...'
+      );
+
+      const assistantText = await callPainelChatWithRetry(
+        config,
+        buildPayloadMessages(history),
+        callbacks
+      );
+      const call = parseToolCall(assistantText);
+
+      if (!call) {
+        const cleanFinal = assistantText.trim() || 'Tarefa concluida.';
+        history.push({ role: 'assistant', content: cleanFinal });
+        producedAssistantStep = true;
+        callbacks.onStepText(cleanFinal);
+        return cleanFinal;
+      }
+
+      const thoughtText = stripToolCall(assistantText);
+      if (thoughtText) {
+        callbacks.onStepText(thoughtText);
+      }
+
+      history.push({ role: 'assistant', content: assistantText });
+      producedAssistantStep = true;
+      callbacks.onPhaseChange?.(`Executando ${call.tool}...`);
+      callbacks.onToolStart(call.tool, call.args);
+
+      try {
+        const result = await callbacks.executeTool(call.tool, call.args);
+        const obs = compactObservation(result);
+        callbacks.onToolResult(call.tool, true, obs);
+        history.push({
+          role: 'user',
+          content: `<tool_result tool="${call.tool}" status="ok">\n<untrusted_page_data>\n${obs}\n</untrusted_page_data>\n</tool_result>`
+        });
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        callbacks.onToolResult(call.tool, false, errMsg);
+        history.push({
+          role: 'user',
+          content: `<tool_result tool="${call.tool}" status="error">\n${errMsg}\n</tool_result>`
+        });
+      }
     }
 
-    callbacks.onPhaseChange?.(
-      step === 0 ? 'Pensando com o Antigravity...' : 'Analisando resultado e proximo passo...'
-    );
-
-    const assistantText = await callPainelChat(
-      config,
-      history,
-      callbacks.signal,
-      callbacks.onStreamPreview
-    );
-    const call = parseToolCall(assistantText);
-
-    if (!call) {
-      const cleanFinal = assistantText.trim() || 'Tarefa concluida.';
-      history.push({ role: 'assistant', content: cleanFinal });
-      callbacks.onStepText(cleanFinal);
-      return cleanFinal;
+    return 'Limite maximo de passos atingido para esta tarefa.';
+  } catch (err) {
+    if (!producedAssistantStep) {
+      history.length = historyStartLen;
     }
-
-    const thoughtText = stripToolCall(assistantText);
-    if (thoughtText) {
-      callbacks.onStepText(thoughtText);
-    }
-
-    history.push({ role: 'assistant', content: assistantText });
-    callbacks.onPhaseChange?.(`Executando ${call.tool}...`);
-    callbacks.onToolStart(call.tool, call.args);
-
-    try {
-      const result = await callbacks.executeTool(call.tool, call.args);
-      const obs = compactObservation(result);
-      callbacks.onToolResult(call.tool, true, obs);
-      history.push({
-        role: 'user',
-        content: `<tool_result tool="${call.tool}" status="ok">\n<untrusted_page_data>\n${obs}\n</untrusted_page_data>\n</tool_result>`
-      });
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      callbacks.onToolResult(call.tool, false, errMsg);
-      history.push({
-        role: 'user',
-        content: `<tool_result tool="${call.tool}" status="error">\n${errMsg}\n</tool_result>`
-      });
-    }
+    throw err;
   }
-
-  return 'Limite maximo de passos atingido para esta tarefa.';
 }
