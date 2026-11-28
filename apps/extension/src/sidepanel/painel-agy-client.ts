@@ -2,9 +2,20 @@ import { AGY_TOOLS, type PainelAgyConfig } from '@agy-browser/shared';
 
 export interface PainelModel {
   id: string;
+  label?: string;
   description?: string;
   is_default?: boolean;
 }
+
+export const BUILTIN_PAINEL_MODELS: PainelModel[] = [
+  { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
+  { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+  { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)', is_default: true },
+  { id: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (Extra High)' },
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' },
+  { id: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' },
+  { id: 'claude-opus-5.5', label: 'Beta Opus 5.5' }
+];
 
 export interface AgentStepCallbacks {
   onStepText: (text: string) => void;
@@ -165,7 +176,7 @@ async function callPainelChat(
       Authorization: `Bearer ${token}`
     },
     body: JSON.stringify({
-      model: config.selectedModel || 'gemini-3.8-flash',
+      model: config.selectedModel || 'gemini-4-hydrogen-high',
       stream: true,
       messages
     })

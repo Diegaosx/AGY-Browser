@@ -8,7 +8,7 @@ import type {
   PendingApproval,
   RuntimeSessionState
 } from '@agy-browser/shared';
-import { fetchPainelModels, runPainelAgyAgentLoop } from './painel-agy-client.js';
+import { BUILTIN_PAINEL_MODELS, fetchPainelModels, runPainelAgyAgentLoop } from './painel-agy-client.js';
 
 let currentSettings: ExtensionSettings;
 let currentSession: RuntimeSessionState;
@@ -57,7 +57,7 @@ function renderStatus(): void {
   modeBadge.textContent = modeLabel[currentSettings.policy.mode];
 
   el<HTMLSpanElement>('active-model-label').textContent =
-    `Modelo: ${currentSettings.painelAgy.selectedModel || 'gemini-3.8-flash'}`;
+    `Modelo: ${currentSettings.painelAgy.selectedModel || 'gemini-4-hydrogen-high'}`;
 
   const errBox = el<HTMLDivElement>('bridge-error');
   if (currentSession.lastBridgeError && !currentSession.bridgeConnected) {
@@ -335,18 +335,33 @@ function bindEvents(): void {
     const apiToken = el<HTMLInputElement>('painel-token').value.trim();
     feedback.textContent = 'Conectando ao Painel AGY...';
     try {
-      const models = await fetchPainelModels(baseUrl, apiToken);
+      const remoteModels = await fetchPainelModels(baseUrl, apiToken);
       const select = el<HTMLSelectElement>('painel-model');
-      if (models.length) {
-        select.innerHTML = '';
-        for (const m of models) {
-          const opt = document.createElement('option');
-          opt.value = m.id;
-          opt.textContent = m.id;
-          select.appendChild(opt);
+      const previousSelected = select.value;
+
+      const merged = new Map<string, string>();
+      for (const m of BUILTIN_PAINEL_MODELS) {
+        merged.set(m.id, m.label || m.id);
+      }
+      for (const m of remoteModels) {
+        if (m.id && !merged.has(m.id)) {
+          merged.set(m.id, m.label || m.id);
         }
       }
-      feedback.textContent = `Conexao OK. ${models.length} modelos carregados.`;
+
+      select.innerHTML = '';
+      for (const [id, label] of merged.entries()) {
+        const opt = document.createElement('option');
+        opt.value = id;
+        opt.textContent = label;
+        select.appendChild(opt);
+      }
+
+      if (previousSelected && merged.has(previousSelected)) {
+        select.value = previousSelected;
+      }
+
+      feedback.textContent = `Conexao OK. ${merged.size} modelos disponiveis (${remoteModels.length} do servidor).`;
     } catch (err) {
       feedback.textContent = err instanceof Error ? err.message : String(err);
     }
