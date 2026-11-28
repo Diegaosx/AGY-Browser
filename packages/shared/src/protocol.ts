@@ -2,14 +2,43 @@ import type { AutonomyMode, DomainRule, SecurityPolicyConfig } from './policy.js
 
 export type BridgeTransportMode = 'hybrid' | 'websocket' | 'native';
 
+export interface CloudNoticePayload {
+  level?: 'human_checkpoint' | 'approval_required' | 'security_blocked' | 'info';
+  actionType?: string;
+  title: string;
+  description: string;
+  url?: string;
+  tabId?: number;
+  createdAt?: number;
+}
+
+export interface ExtensionNoticePayload {
+  type: 'extension_notice';
+  level: 'approval_required' | 'security_blocked' | 'human_checkpoint' | 'info';
+  approvalId?: string;
+  tool?: string;
+  hostname?: string;
+  url?: string;
+  reason: string;
+  tabId?: number;
+}
+
 export interface RpcRequest {
   id: string;
-  type: 'tool_call' | 'ping' | 'pong' | 'handshake';
+  type: 'tool_call' | 'ping' | 'pong' | 'handshake' | 'focus_tab' | 'resolve_approval' | 'cloud_notice';
   tool?: string;
   args?: Record<string, unknown>;
   token?: string;
   clientName?: string;
   version?: string;
+  tabId?: number;
+  url?: string;
+  approvalId?: string;
+  decision?: 'approve_once' | 'allow_domain' | 'deny';
+  level?: CloudNoticePayload['level'];
+  actionType?: string;
+  title?: string;
+  description?: string;
 }
 
 export interface RpcResponse {
@@ -69,6 +98,7 @@ export interface RuntimeSessionState {
   cloudError?: string;
   agentRunning: boolean;
   pendingApproval: PendingApproval | null;
+  cloudNotice?: CloudNoticePayload | null;
   auditLog: AuditEntry[];
   tabGroupId: number | null;
 }

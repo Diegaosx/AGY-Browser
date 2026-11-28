@@ -15,7 +15,14 @@ import {
 } from './bridge-client.js';
 import { detachDebugger, markDebuggerDetached } from './cdp-manager.js';
 import { getSessionState, getSettings, saveSettings, updateSessionState } from './storage.js';
-import { executeTool, rejectAllPendingApprovals, releaseTabState, resolvePendingApproval } from './tool-executor.js';
+import {
+  executeTool,
+  focusTabInBrowser,
+  rejectAllPendingApprovals,
+  releaseTabState,
+  resolvePendingApproval,
+  setActionWarningBadge
+} from './tool-executor.js';
 
 // Abre o Side Panel automaticamente ao clicar no icone da extensao.
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch((err) => {
@@ -102,6 +109,25 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           message.decision as 'approve_once' | 'allow_domain' | 'deny'
         );
         sendResponse({ ok: true, data: { resolved } });
+        break;
+      }
+
+      case 'FOCUS_TAB': {
+        const focusResult = await focusTabInBrowser(
+          typeof message.tabId === 'number' ? message.tabId : undefined,
+          typeof message.url === 'string' ? message.url : undefined
+        );
+        const session = await updateSessionState({ cloudNotice: null });
+        chrome.runtime.sendMessage({ type: 'SESSION_UPDATED', payload: session }).catch(() => {});
+        sendResponse({ ok: true, data: focusResult });
+        break;
+      }
+
+      case 'DISMISS_CLOUD_NOTICE': {
+        setActionWarningBadge(false);
+        const session = await updateSessionState({ cloudNotice: null });
+        chrome.runtime.sendMessage({ type: 'SESSION_UPDATED', payload: session }).catch(() => {});
+        sendResponse({ ok: true, data: session });
         break;
       }
 

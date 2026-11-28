@@ -13,6 +13,7 @@ import {
   validateSafeWebUrl,
   type AuditEntry,
   type ElementActionContext,
+  type ExtensionNoticePayload,
   type PendingApproval,
   type TabPoolCandidate
 } from '@agy-browser/shared';
@@ -22,6 +23,86 @@ import { appendAuditEntry, getSessionState, getSettings, saveSettings, updateSes
 type ApprovalDecision = 'approve_once' | 'allow_domain' | 'deny';
 
 const pendingResolvers = new Map<string, (decision: ApprovalDecision) => void>();
+let cloudNoticeEmitter: ((notice: ExtensionNoticePayload) => void) | null = null;
+
+export function setCloudNoticeEmitter(emitter: ((notice: ExtensionNoticePayload) => void) | null): void {
+  cloudNoticeEmitter = emitter;
+}
+
+export function setActionWarningBadge(active: boolean): void {
+  try {
+    void chrome.action.setBadgeText({ text: active ? '!' : '' });
+    if (active) {
+      void chrome.action.setBadgeBackgroundColor({ color: '#D97706' });
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function emitCloudNotice(notice: ExtensionNoticePayload): void {
+  if (!cloudNoticeEmitter) return;
+  try {
+    cloudNoticeEmitter(notice);
+  } catch {
+    // ignore
+  }
+}
+
+export async function focusTabInBrowser(
+  tabId?: number,
+  url?: string
+): Promise<{ focused: boolean; tabId?: number; url?: string; openedNew?: boolean }> {
+  setActionWarningBadge(false);
+
+  if (typeof tabId === 'number' && Number.isFinite(tabId) && tabId > 0) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (tab.windowId !== undefined) {
+        await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+      }
+      if (tab.id !== undefined) {
+        await chrome.tabs.update(tab.id, { active: true });
+      }
+      return { focused: true, tabId: tab.id, url: tab.url };
+    } catch {
+      // Aba nao encontrada por ID; tenta por URL abaixo.
+    }
+  }
+
+  const normalizedUrl = typeof url === 'string' ? url.trim() : '';
+  if (normalizedUrl) {
+    const allTabs = await chrome.tabs.query({});
+    const targetHost = parseUrlTarget(normalizedUrl).hostname;
+    const match = allTabs.find((t) => {
+      if (!t.url) return false;
+      if (t.url === normalizedUrl || t.url.startsWith(normalizedUrl)) return true;
+      return Boolean(targetHost && parseUrlTarget(t.url).hostname === targetHost);
+    });
+    if (match && match.id !== undefined) {
+      if (match.windowId !== undefined) {
+        await chrome.windows.update(match.windowId, { focused: true }).catch(() => {});
+      }
+      await chrome.tabs.update(match.id, { active: true });
+      return { focused: true, tabId: match.id, url: match.url };
+    }
+
+    const safety = validateSafeWebUrl(normalizedUrl);
+    if (safety.allowed) {
+      const created = await chrome.tabs.create({ url: normalizedUrl, active: true });
+      if (created.windowId !== undefined) {
+        await chrome.windows.update(created.windowId, { focused: true }).catch(() => {});
+      }
+      return { focused: true, tabId: created.id, url: created.url, openedNew: true };
+    }
+  }
+
+  const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (activeTab?.windowId !== undefined) {
+    await chrome.windows.update(activeTab.windowId, { focused: true }).catch(() => {});
+  }
+  return { focused: Boolean(activeTab), tabId: activeTab?.id, url: activeTab?.url };
+}
 
 export function resolvePendingApproval(approvalId: string, decision: ApprovalDecision): boolean {
   const resolver = pendingResolvers.get(approvalId);
@@ -236,23 +317,38 @@ async function assertSafeRedirectDestination(
   return refreshed;
 }
 
-async function requestApproval(approval: PendingApproval): Promise<ApprovalDecision> {
+async function requestApproval(approval: PendingApproval, tabId?: number): Promise<ApprovalDecision> {
   await updateSessionState({ pendingApproval: approval });
   notifySidePanel('PENDING_APPROVAL_UPDATED', approval);
+  if (approval.source === 'cloud') {
+    setActionWarningBadge(true);
+    emitCloudNotice({
+      type: 'extension_notice',
+      level: 'approval_required',
+      approvalId: approval.id,
+      tool: approval.tool,
+      hostname: approval.hostname,
+      url: approval.url,
+      reason: approval.reason,
+      tabId
+    });
+  }
 
+  const timeoutMs = approval.source === 'cloud' ? 55000 : 120000;
   return await new Promise<ApprovalDecision>((resolve) => {
     const timer = setTimeout(() => {
       if (pendingResolvers.has(approval.id)) {
         pendingResolvers.delete(approval.id);
         resolve('deny');
       }
-    }, 120000);
+    }, timeoutMs);
 
     pendingResolvers.set(approval.id, (decision) => {
       clearTimeout(timer);
       resolve(decision);
     });
   }).finally(async () => {
+    setActionWarningBadge(false);
     const current = await getSessionState();
     if (current.pendingApproval?.id === approval.id) {
       await updateSessionState({ pendingApproval: null });
@@ -319,6 +415,17 @@ export async function executeTool(
 
   if (evaluation.decision === 'block') {
     await recordAudit('blocked', evaluation.reason);
+    if (source === 'cloud') {
+      emitCloudNotice({
+        type: 'extension_notice',
+        level: 'security_blocked',
+        tool: toolName,
+        hostname,
+        url: targetUrl,
+        reason: evaluation.reason,
+        tabId: targetTab?.id
+      });
+    }
     throw new Error(evaluation.reason);
   }
 
@@ -333,6 +440,17 @@ export async function executeTool(
     ) {
       const reason = 'Bloqueio permanente: credenciais ou senhas nao podem ser digitadas automaticamente pela extensao.';
       await recordAudit('blocked', reason);
+      if (source === 'cloud') {
+        emitCloudNotice({
+          type: 'extension_notice',
+          level: 'security_blocked',
+          tool: toolName,
+          hostname,
+          url: targetUrl,
+          reason,
+          tabId: targetTab?.id
+        });
+      }
       throw new Error(reason);
     }
 
@@ -356,6 +474,17 @@ export async function executeTool(
       if (!safety.allowed) {
         const reason = safety.reason || 'Acao bloqueada pela politica de seguranca.';
         await recordAudit('blocked', reason);
+        if (source === 'cloud') {
+          emitCloudNotice({
+            type: 'extension_notice',
+            level: 'security_blocked',
+            tool: toolName,
+            hostname,
+            url: targetUrl,
+            reason,
+            tabId: targetTab?.id
+          });
+        }
         throw new Error(reason);
       }
     }
@@ -372,7 +501,7 @@ export async function executeTool(
       hostname: hostname || 'pagina-atual',
       reason: evaluation.reason,
       createdAt: Date.now()
-    });
+    }, targetTab?.id);
 
     if (decision === 'deny') {
       await recordAudit('denied', 'Acao recusada pelo usuario no Side Panel.');

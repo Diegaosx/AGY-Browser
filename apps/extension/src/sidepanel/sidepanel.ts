@@ -3,6 +3,7 @@ import {
   type AuditEntry,
   type AutonomyMode,
   type BridgeTransportMode,
+  type CloudNoticePayload,
   type DomainRule,
   type DomainRuleAction,
   type ExtensionSettings,
@@ -1195,6 +1196,20 @@ function renderApprovalBanner(approval: PendingApproval | null): void {
   banner.classList.remove('hidden');
 }
 
+function renderCloudNoticeBanner(notice: CloudNoticePayload | null | undefined): void {
+  const banner = el<HTMLElement>('cloud-notice-banner');
+  if (!notice) {
+    banner.classList.add('hidden');
+    return;
+  }
+
+  el<HTMLDivElement>('cloud-notice-title').textContent = notice.title || 'Acao Necessaria no Navegador';
+  el<HTMLDivElement>('cloud-notice-desc').textContent = notice.description || '';
+  const focusBtn = el<HTMLButtonElement>('btn-cloud-focus-tab');
+  focusBtn.classList.toggle('hidden', !(notice.tabId || notice.url));
+  banner.classList.remove('hidden');
+}
+
 function renderRules(): void {
   const list = el<HTMLUListElement>('rules-list');
   list.innerHTML = '';
@@ -1826,6 +1841,20 @@ function bindEvents(): void {
   bindApprovalBtn('btn-allow-domain', 'allow_domain');
   bindApprovalBtn('btn-deny', 'deny');
 
+  el<HTMLButtonElement>('btn-cloud-focus-tab').addEventListener('click', async () => {
+    const notice = currentSession.cloudNotice;
+    if (!notice) return;
+    await sendBg({ type: 'FOCUS_TAB', tabId: notice.tabId, url: notice.url });
+    currentSession.cloudNotice = null;
+    renderCloudNoticeBanner(null);
+  });
+
+  el<HTMLButtonElement>('btn-cloud-dismiss').addEventListener('click', async () => {
+    await sendBg({ type: 'DISMISS_CLOUD_NOTICE' });
+    currentSession.cloudNotice = null;
+    renderCloudNoticeBanner(null);
+  });
+
   el<HTMLSelectElement>('policy-mode').addEventListener('change', async (e) => {
     const mode = (e.target as HTMLSelectElement).value as AutonomyMode;
     currentSettings = await sendBg<ExtensionSettings>({
@@ -1957,12 +1986,16 @@ function bindEvents(): void {
     if (message?.type === 'PENDING_APPROVAL_UPDATED') {
       currentSession.pendingApproval = message.payload as PendingApproval | null;
       renderApprovalBanner(currentSession.pendingApproval);
+    } else if (message?.type === 'CLOUD_NOTICE_UPDATED') {
+      currentSession.cloudNotice = message.payload as CloudNoticePayload | null;
+      renderCloudNoticeBanner(currentSession.cloudNotice);
     } else if (message?.type === 'AUDIT_UPDATED') {
       currentSession.auditLog = message.payload as AuditEntry[];
       renderAudit(currentSession.auditLog);
     } else if (message?.type === 'SESSION_UPDATED') {
       currentSession = message.payload as RuntimeSessionState;
       renderApprovalBanner(currentSession.pendingApproval);
+      renderCloudNoticeBanner(currentSession.cloudNotice);
       renderAudit(currentSession.auditLog);
       renderStatus();
     } else if (message?.type === 'SETTINGS_UPDATED') {
@@ -2017,6 +2050,7 @@ async function init(): Promise<void> {
   renderPlusSkillsMenu();
   renderAudit(currentSession.auditLog);
   renderApprovalBanner(currentSession.pendingApproval);
+  renderCloudNoticeBanner(currentSession.cloudNotice);
   renderStatus();
   renderMenuConversations();
   syncHeroVsFeed();

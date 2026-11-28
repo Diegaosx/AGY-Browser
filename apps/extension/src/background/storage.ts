@@ -26,6 +26,7 @@ export const DEFAULT_SESSION: RuntimeSessionState = {
   cloudConnected: false,
   agentRunning: false,
   pendingApproval: null,
+  cloudNotice: null,
   auditLog: [],
   tabGroupId: null
 };

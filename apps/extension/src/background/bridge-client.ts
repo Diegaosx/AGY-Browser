@@ -1,6 +1,12 @@
-import type { RpcRequest, RpcResponse } from '@agy-browser/shared';
+import type { CloudNoticePayload, RpcRequest, RpcResponse } from '@agy-browser/shared';
 import { getSettings, updateSessionState } from './storage.js';
-import { executeTool } from './tool-executor.js';
+import {
+  executeTool,
+  focusTabInBrowser,
+  resolvePendingApproval,
+  setActionWarningBadge,
+  setCloudNoticeEmitter
+} from './tool-executor.js';
 
 const RECONNECT_ALARM = 'agy-bridge-reconnect';
 const CLOUD_RECONNECT_ALARM = 'agy-cloud-tunnel-reconnect';
@@ -129,6 +135,15 @@ function openCloudSocket(cloudWsUrl: string, apiToken: string): Promise<boolean>
             clearTimeout(timeout);
             if (msg.ok) {
               cloudAuthRejected = false;
+              setCloudNoticeEmitter((notice) => {
+                if (socket.readyState === WebSocket.OPEN) {
+                  try {
+                    socket.send(JSON.stringify(notice));
+                  } catch {
+                    // ignore
+                  }
+                }
+              });
               await setCloudState(true, undefined);
               stopCloudHeartbeat();
               cloudHeartbeatTimer = setInterval(() => {
@@ -175,6 +190,54 @@ function openCloudSocket(cloudWsUrl: string, apiToken: string): Promise<boolean>
             if (socket.readyState === WebSocket.OPEN) {
               socket.send(JSON.stringify(response));
             }
+            return;
+          }
+
+          if (msg.type === 'focus_tab') {
+            try {
+              const focusRes = await focusTabInBrowser(msg.tabId, msg.url);
+              const next = await updateSessionState({ cloudNotice: null });
+              notifySidePanelSession(next);
+              if (socket.readyState === WebSocket.OPEN) {
+                socket.send(JSON.stringify({ id: msg.id, ok: true, result: focusRes }));
+              }
+            } catch (focusErr) {
+              if (socket.readyState === WebSocket.OPEN) {
+                socket.send(
+                  JSON.stringify({
+                    id: msg.id,
+                    ok: false,
+                    error: focusErr instanceof Error ? focusErr.message : String(focusErr)
+                  })
+                );
+              }
+            }
+            return;
+          }
+
+          if (msg.type === 'resolve_approval' && msg.approvalId && msg.decision) {
+            resolvePendingApproval(msg.approvalId, msg.decision);
+            return;
+          }
+
+          if (msg.type === 'cloud_notice') {
+            const notice: CloudNoticePayload = {
+              level: msg.level || 'human_checkpoint',
+              actionType: msg.actionType,
+              title: msg.title || 'Acao solicitada pelo Painel AGY',
+              description: msg.description || 'Verifique a aba aberta no navegador para dar continuidade.',
+              url: msg.url,
+              tabId: msg.tabId,
+              createdAt: Date.now()
+            };
+            setActionWarningBadge(true);
+            const next = await updateSessionState({ cloudNotice: notice });
+            notifySidePanelSession(next);
+            try {
+              chrome.runtime.sendMessage({ type: 'CLOUD_NOTICE_UPDATED', payload: notice }).catch(() => {});
+            } catch {
+              // Side panel pode estar fechado.
+            }
           }
         } catch (err) {
           console.warn('[AGY Cloud Tunnel] Erro ao processar mensagem:', err);
@@ -184,6 +247,7 @@ function openCloudSocket(cloudWsUrl: string, apiToken: string): Promise<boolean>
       socket.addEventListener('close', async () => {
         clearTimeout(timeout);
         if (cloudWs === socket) {
+          setCloudNoticeEmitter(null);
           cloudWs = null;
           stopCloudHeartbeat();
         }

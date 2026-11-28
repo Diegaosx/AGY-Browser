@@ -196,6 +196,15 @@ body {
   box-shadow: var(--shadow-sm);
 }
 
+.cloud-notice-banner {
+  background: #eff6ff;
+  border-color: #93c5fd;
+}
+
+.cloud-notice-banner .approval-title {
+  color: #1d4ed8;
+}
+
 .approval-title {
   font-weight: 700;
   color: var(--warn);
