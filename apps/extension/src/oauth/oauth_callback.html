@@ -52,10 +52,18 @@
     }
     button:hover { background: #e2e8f0; }
     .hidden { display: none; }
+    .cb-logo {
+      height: 30px;
+      width: auto;
+      object-fit: contain;
+      display: block;
+      margin: 0 auto 16px;
+    }
   </style>
 </head>
 <body>
   <div class="card">
+    <img src="icons/logo-light.png" alt="HubAgy" class="cb-logo" />
     <h1 id="cb-title">Conectando HubAgy...</h1>
     <p id="cb-msg">Validando autorizacao segura com sua conta do Painel AGY.</p>
     <button id="cb-close" class="hidden" type="button">Fechar esta aba</button>

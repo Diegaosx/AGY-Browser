@@ -267,8 +267,10 @@ function showView(view: 'chat' | 'painel' | 'policy' | 'bridge' | 'audit' | 'det
   };
 
   const topbarTitle = el<HTMLSpanElement>('topbar-title');
+  const topbarBrandLogo = el<HTMLImageElement>('topbar-brand-logo');
   topbarTitle.textContent = titles[view];
   topbarTitle.classList.toggle('hidden', view === 'chat' && !firstUserTitle);
+  topbarBrandLogo.classList.toggle('hidden', view !== 'chat' || Boolean(firstUserTitle));
   el<HTMLButtonElement>('btn-back-chat').classList.toggle('hidden', view === 'chat');
   el<HTMLElement>('view-chat').classList.toggle('hidden', view !== 'chat');
 
@@ -285,8 +287,12 @@ function updateTopbarChatControls(): void {
   if (inChat) {
     const firstUserTitle = uiItems.find((i) => i.kind === 'user')?.text?.replace(/\s+/g, ' ').trim().slice(0, 34) || '';
     const topbarTitle = el<HTMLSpanElement>('topbar-title');
+    const topbarBrandLogo = el<HTMLImageElement>('topbar-brand-logo');
     topbarTitle.textContent = firstUserTitle;
     topbarTitle.classList.toggle('hidden', !firstUserTitle);
+    topbarBrandLogo.classList.toggle('hidden', Boolean(firstUserTitle));
+  } else {
+    el<HTMLImageElement>('topbar-brand-logo').classList.add('hidden');
   }
 }
 

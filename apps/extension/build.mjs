@@ -49,7 +49,7 @@ fs.copyFileSync('src/sidepanel/sidepanel.html', path.join(distDir, 'sidepanel/si
 fs.copyFileSync('src/sidepanel/sidepanel.css', path.join(distDir, 'sidepanel/sidepanel.css'));
 fs.copyFileSync('src/oauth/oauth_callback.html', path.join(distDir, 'oauth_callback.html'));
 
-for (const icon of ['icon-16.png', 'icon-48.png', 'icon-128.png']) {
+for (const icon of ['icon-16.png', 'icon-48.png', 'icon-128.png', 'logo-light.png', 'logo-dark.png']) {
   fs.copyFileSync(path.join('icons', icon), path.join(distDir, 'icons', icon));
 }
 
