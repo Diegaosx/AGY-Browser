@@ -25,7 +25,6 @@ import {
 } from './tool-executor.js';
 
 const OAUTH_PENDING_KEY = 'agy_oauth_pending_v1';
-const ADMIN_PAINEL_ORIGIN = 'https://ctrl.hubagy.com';
 const CLIENT_PAINEL_ORIGIN = 'https://app.hubagy.com';
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -50,26 +49,11 @@ async function generatePkcePair(): Promise<{ verifier: string; challenge: string
   return { verifier, challenge, state };
 }
 
-async function resolveOAuthBaseUrl(mode: 'auto' | 'admin' | 'client' = 'auto', customOrigin?: string): Promise<string> {
+async function resolveOAuthBaseUrl(customOrigin?: string): Promise<string> {
   if (customOrigin && /^https?:\/\//i.test(customOrigin.trim())) {
     return customOrigin.trim().replace(/\/+$/, '');
   }
-  if (mode === 'admin') return ADMIN_PAINEL_ORIGIN;
-  if (mode === 'client') return CLIENT_PAINEL_ORIGIN;
-
-  try {
-    const hubTabs = await chrome.tabs.query({ url: ['https://*.hubagy.com/*'] });
-    const adminTab = hubTabs.find((t) => (t.url || '').startsWith(ADMIN_PAINEL_ORIGIN));
-    if (adminTab) return ADMIN_PAINEL_ORIGIN;
-    const appTab = hubTabs.find((t) => (t.url || '').startsWith(CLIENT_PAINEL_ORIGIN));
-    if (appTab) return CLIENT_PAINEL_ORIGIN;
-  } catch {
-    // ignore
-  }
-
-  const settings = await getSettings();
-  const saved = (settings.painelAgy.baseUrl || '').trim().replace(/\/+$/, '');
-  return saved || CLIENT_PAINEL_ORIGIN;
+  return CLIENT_PAINEL_ORIGIN;
 }
 
 // Abre o Side Panel automaticamente ao clicar no icone da extensao.
@@ -180,8 +164,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       }
 
       case 'START_OAUTH': {
-        const mode = (message.mode as 'auto' | 'admin' | 'client') || 'auto';
-        const baseUrl = await resolveOAuthBaseUrl(mode, typeof message.baseUrl === 'string' ? message.baseUrl : undefined);
+        const baseUrl = await resolveOAuthBaseUrl(typeof message.baseUrl === 'string' ? message.baseUrl : undefined);
         const { verifier, challenge, state } = await generatePkcePair();
         const redirectUri = chrome.runtime.getURL('oauth_callback.html');
 

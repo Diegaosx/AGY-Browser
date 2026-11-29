@@ -1938,11 +1938,7 @@ function bindEvents(): void {
   });
 
   el<HTMLButtonElement>('btn-oauth-login').addEventListener('click', () => {
-    void sendBg({ type: 'START_OAUTH', mode: 'auto' });
-  });
-
-  el<HTMLButtonElement>('btn-oauth-login-admin').addEventListener('click', () => {
-    void sendBg({ type: 'START_OAUTH', mode: 'admin' });
+    void sendBg({ type: 'START_OAUTH' });
   });
 
   el<HTMLButtonElement>('btn-open-manual-token').addEventListener('click', () => {
@@ -1950,7 +1946,8 @@ function bindEvents(): void {
   });
 
   el<HTMLButtonElement>('btn-oauth-reconnect').addEventListener('click', () => {
-    void sendBg({ type: 'START_OAUTH', mode: 'auto' });
+    const typedOrigin = el<HTMLInputElement>('painel-url').value.trim();
+    void sendBg({ type: 'START_OAUTH', baseUrl: typedOrigin || undefined });
   });
 
   el<HTMLButtonElement>('btn-disconnect-painel').addEventListener('click', async () => {
