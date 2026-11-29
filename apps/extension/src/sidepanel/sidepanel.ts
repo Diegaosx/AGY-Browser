@@ -1151,17 +1151,27 @@ function openPlusMenu(showAllTabs = false): void {
 
 function renderStatus(): void {
   const bridgePill = el<HTMLSpanElement>('bridge-pill');
+  const hasCloudToken = Boolean((currentSettings.painelAgy?.apiToken || '').trim());
+
   if (currentSession.cloudConnected && currentSession.bridgeConnected) {
-    bridgePill.textContent = 'Painel + MCP';
+    bridgePill.textContent = 'Chrome + MCP Conectados';
+    bridgePill.title = 'Tunel com Painel AGY e MCP local ativos';
     bridgePill.className = 'status-pill status-pill-ok';
     bridgePill.classList.remove('hidden');
   } else if (currentSession.cloudConnected) {
-    bridgePill.textContent = 'Painel Conectado';
+    bridgePill.textContent = 'Chrome Conectado';
+    bridgePill.title = 'Conectado ao Painel AGY na nuvem';
     bridgePill.className = 'status-pill status-pill-ok';
     bridgePill.classList.remove('hidden');
   } else if (currentSession.bridgeConnected) {
     bridgePill.textContent = currentSession.bridgeTransport === 'native' ? 'MCP Native' : 'MCP Ativo';
+    bridgePill.title = 'Conectado via ponte local MCP';
     bridgePill.className = 'status-pill status-pill-ok';
+    bridgePill.classList.remove('hidden');
+  } else if (hasCloudToken) {
+    bridgePill.textContent = 'Painel Offline';
+    bridgePill.title = currentSession.cloudError || 'Reconectando ao servidor do Painel AGY...';
+    bridgePill.className = 'status-pill status-pill-muted';
     bridgePill.classList.remove('hidden');
   } else {
     bridgePill.classList.add('hidden');
@@ -1175,8 +1185,11 @@ function renderStatus(): void {
   el<HTMLSpanElement>('mode-pill').textContent = modeLabel[currentSettings.policy.mode];
 
   const errBox = el<HTMLDivElement>('bridge-error');
-  if (currentSession.lastBridgeError && !currentSession.bridgeConnected) {
-    errBox.textContent = currentSession.lastBridgeError;
+  const activeErr = !currentSession.cloudConnected && hasCloudToken && currentSession.cloudError
+    ? currentSession.cloudError
+    : (!currentSession.bridgeConnected && currentSession.lastBridgeError ? currentSession.lastBridgeError : '');
+  if (activeErr) {
+    errBox.textContent = activeErr;
     errBox.classList.remove('hidden');
   } else {
     errBox.classList.add('hidden');
