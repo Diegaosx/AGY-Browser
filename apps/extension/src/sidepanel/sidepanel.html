@@ -127,6 +127,28 @@
 
   <!-- View Principal: Chat estilo Gemini -->
   <main id="view-chat" class="main-view active">
+    <div id="auth-onboarding" class="auth-onboarding hidden">
+      <div class="auth-onboarding-card">
+        <div class="auth-onboarding-icon" aria-hidden="true">
+          <svg viewBox="0 0 48 48" width="44" height="44" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="6" y="10" width="24" height="18" rx="3" />
+            <rect x="18" y="20" width="24" height="18" rx="3" fill="#ffffff" />
+            <path d="M27 25l8 5-3.6 1.1L34 35l-2.4 1-2.5-3.8-2.1 2.2V25z" fill="currentColor" stroke="none" />
+          </svg>
+        </div>
+        <h1 class="auth-onboarding-title">Fazer login</h1>
+        <p class="auth-onboarding-desc">
+          AGY Browser conecta direto a sua conta do Painel AGY (Admin ou Cliente) sem precisar copiar chaves.
+        </p>
+        <button id="btn-oauth-login" class="auth-primary-btn" type="button">Fazer login</button>
+        <div class="auth-secondary-links">
+          <button id="btn-oauth-login-admin" class="auth-link-btn" type="button">Entrar no Painel Admin</button>
+          <span class="auth-dot">&middot;</span>
+          <button id="btn-open-manual-token" class="auth-link-btn" type="button">Token manual</button>
+        </div>
+      </div>
+    </div>
+
     <div id="hero-empty" class="hero-empty">
       <div class="hero-center">
         <div class="sparkle-mark" aria-hidden="true">
@@ -301,8 +323,13 @@
     <div class="card">
       <h3>Conexao com o Painel AGY</h3>
       <p class="muted">
-        A extensao autentica com o token individual de cada usuario em <code>https://app.hubagy.com/#gateway</code>.
+        Conecte sua conta automaticamente pelo navegador ou gerencie manualmente sua chave de acesso.
       </p>
+      <div class="row-actions">
+        <button id="btn-oauth-reconnect" class="btn btn-primary btn-sm" type="button">Conectar / Trocar Conta</button>
+        <button id="btn-disconnect-painel" class="btn btn-danger btn-sm" type="button">Desconectar</button>
+      </div>
+      <div class="menu-divider"></div>
       <label class="field">
         <span>URL Base do Painel AGY</span>
         <input id="painel-url" type="text" placeholder="https://app.hubagy.com" />

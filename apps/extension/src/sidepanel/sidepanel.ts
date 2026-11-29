@@ -287,13 +287,17 @@ function updateTopbarChatControls(): void {
 }
 
 function syncHeroVsFeed(): void {
+  const hasToken = Boolean(currentSettings.painelAgy.apiToken.trim());
   const hasMessages = uiItems.length > 0;
-  el<HTMLElement>('hero-empty').classList.toggle('hidden', hasMessages);
-  el<HTMLElement>('chat-feed').classList.toggle('hidden', !hasMessages);
-  el<HTMLParagraphElement>('hero-subtitle').classList.toggle(
-    'hidden',
-    Boolean(currentSettings.painelAgy.apiToken.trim())
-  );
+
+  el<HTMLElement>('auth-onboarding').classList.toggle('hidden', hasToken);
+  el<HTMLElement>('hero-empty').classList.toggle('hidden', !hasToken || hasMessages);
+  el<HTMLElement>('chat-feed').classList.toggle('hidden', !hasToken || !hasMessages);
+  const composerWrap = document.querySelector<HTMLElement>('.composer-wrap');
+  if (composerWrap) {
+    composerWrap.classList.toggle('hidden', !hasToken);
+  }
+  el<HTMLParagraphElement>('hero-subtitle').classList.toggle('hidden', hasToken);
   updateTopbarChatControls();
 }
 
@@ -1933,6 +1937,31 @@ function bindEvents(): void {
     renderAudit(currentSession.auditLog);
   });
 
+  el<HTMLButtonElement>('btn-oauth-login').addEventListener('click', () => {
+    void sendBg({ type: 'START_OAUTH', mode: 'auto' });
+  });
+
+  el<HTMLButtonElement>('btn-oauth-login-admin').addEventListener('click', () => {
+    void sendBg({ type: 'START_OAUTH', mode: 'admin' });
+  });
+
+  el<HTMLButtonElement>('btn-open-manual-token').addEventListener('click', () => {
+    showView('painel');
+  });
+
+  el<HTMLButtonElement>('btn-oauth-reconnect').addEventListener('click', () => {
+    void sendBg({ type: 'START_OAUTH', mode: 'auto' });
+  });
+
+  el<HTMLButtonElement>('btn-disconnect-painel').addEventListener('click', async () => {
+    currentSettings = await sendBg<ExtensionSettings>({ type: 'DISCONNECT_CLOUD_ACCOUNT' });
+    populateForms();
+    syncHeroVsFeed();
+    renderStatus();
+    el<HTMLDivElement>('painel-feedback').textContent = 'Conta desconectada com sucesso.';
+    showView('chat');
+  });
+
   el<HTMLButtonElement>('btn-save-painel').addEventListener('click', async () => {
     const selected = el<HTMLSelectElement>('painel-model').value;
     currentSettings = await sendBg<ExtensionSettings>({
@@ -2013,6 +2042,8 @@ function bindEvents(): void {
       renderStatus();
     } else if (message?.type === 'SETTINGS_UPDATED') {
       currentSettings = message.payload as ExtensionSettings;
+      populateForms();
+      syncHeroVsFeed();
       renderRules();
       renderStatus();
       syncModelSelects(currentSettings.painelAgy.selectedModel);

@@ -35,12 +35,19 @@ await Promise.all([
     entryPoints: ['src/sidepanel/sidepanel.ts'],
     format: 'esm',
     outfile: path.join(distDir, 'sidepanel/sidepanel.js')
+  }),
+  build({
+    ...commonJsOptions,
+    entryPoints: ['src/oauth/oauth_callback.ts'],
+    format: 'esm',
+    outfile: path.join(distDir, 'oauth_callback.js')
   })
 ]);
 
 fs.copyFileSync('manifest.json', path.join(distDir, 'manifest.json'));
 fs.copyFileSync('src/sidepanel/sidepanel.html', path.join(distDir, 'sidepanel/sidepanel.html'));
 fs.copyFileSync('src/sidepanel/sidepanel.css', path.join(distDir, 'sidepanel/sidepanel.css'));
+fs.copyFileSync('src/oauth/oauth_callback.html', path.join(distDir, 'oauth_callback.html'));
 
 for (const icon of ['icon-16.png', 'icon-48.png', 'icon-128.png']) {
   fs.copyFileSync(path.join('icons', icon), path.join(distDir, 'icons', icon));

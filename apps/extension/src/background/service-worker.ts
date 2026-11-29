@@ -24,6 +24,54 @@ import {
   setActionWarningBadge
 } from './tool-executor.js';
 
+const OAUTH_PENDING_KEY = 'agy_oauth_pending_v1';
+const ADMIN_PAINEL_ORIGIN = 'https://ctrl.hubagy.com';
+const CLIENT_PAINEL_ORIGIN = 'https://app.hubagy.com';
+
+function toBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+async function generatePkcePair(): Promise<{ verifier: string; challenge: string; state: string }> {
+  const verifierBytes = new Uint8Array(32);
+  crypto.getRandomValues(verifierBytes);
+  const verifier = toBase64Url(verifierBytes);
+
+  const stateBytes = new Uint8Array(24);
+  crypto.getRandomValues(stateBytes);
+  const state = toBase64Url(stateBytes);
+
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  const challenge = toBase64Url(new Uint8Array(digest));
+  return { verifier, challenge, state };
+}
+
+async function resolveOAuthBaseUrl(mode: 'auto' | 'admin' | 'client' = 'auto', customOrigin?: string): Promise<string> {
+  if (customOrigin && /^https?:\/\//i.test(customOrigin.trim())) {
+    return customOrigin.trim().replace(/\/+$/, '');
+  }
+  if (mode === 'admin') return ADMIN_PAINEL_ORIGIN;
+  if (mode === 'client') return CLIENT_PAINEL_ORIGIN;
+
+  try {
+    const hubTabs = await chrome.tabs.query({ url: ['https://*.hubagy.com/*'] });
+    const adminTab = hubTabs.find((t) => (t.url || '').startsWith(ADMIN_PAINEL_ORIGIN));
+    if (adminTab) return ADMIN_PAINEL_ORIGIN;
+    const appTab = hubTabs.find((t) => (t.url || '').startsWith(CLIENT_PAINEL_ORIGIN));
+    if (appTab) return CLIENT_PAINEL_ORIGIN;
+  } catch {
+    // ignore
+  }
+
+  const settings = await getSettings();
+  const saved = (settings.painelAgy.baseUrl || '').trim().replace(/\/+$/, '');
+  return saved || CLIENT_PAINEL_ORIGIN;
+}
+
 // Abre o Side Panel automaticamente ao clicar no icone da extensao.
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch((err) => {
   console.warn('[AGY Browser] Falha ao configurar sidePanel:', err);
@@ -128,6 +176,101 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const session = await updateSessionState({ cloudNotice: null });
         chrome.runtime.sendMessage({ type: 'SESSION_UPDATED', payload: session }).catch(() => {});
         sendResponse({ ok: true, data: session });
+        break;
+      }
+
+      case 'START_OAUTH': {
+        const mode = (message.mode as 'auto' | 'admin' | 'client') || 'auto';
+        const baseUrl = await resolveOAuthBaseUrl(mode, typeof message.baseUrl === 'string' ? message.baseUrl : undefined);
+        const { verifier, challenge, state } = await generatePkcePair();
+        const redirectUri = chrome.runtime.getURL('oauth_callback.html');
+
+        await chrome.storage.session.set({
+          [OAUTH_PENDING_KEY]: {
+            state,
+            codeVerifier: verifier,
+            baseUrl,
+            createdAt: Date.now()
+          }
+        });
+
+        const authUrl = new URL(`${baseUrl}/oauth/extension`);
+        authUrl.searchParams.set('client_id', 'agy-browser-extension');
+        authUrl.searchParams.set('response_type', 'code');
+        authUrl.searchParams.set('redirect_uri', redirectUri);
+        authUrl.searchParams.set('state', state);
+        authUrl.searchParams.set('code_challenge', challenge);
+        authUrl.searchParams.set('code_challenge_method', 'S256');
+
+        const tab = await chrome.tabs.create({ url: authUrl.toString(), active: true });
+        if (tab.windowId !== undefined) {
+          await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+        }
+        sendResponse({ ok: true, data: { authUrl: authUrl.toString(), tabId: tab.id } });
+        break;
+      }
+
+      case 'COMPLETE_OAUTH': {
+        const code = String(message.code || '').trim();
+        const state = String(message.state || '').trim();
+        const storedWrap = await chrome.storage.session.get(OAUTH_PENDING_KEY);
+        const pending = storedWrap[OAUTH_PENDING_KEY] as
+          | { state: string; codeVerifier: string; baseUrl: string; createdAt: number }
+          | undefined;
+        await chrome.storage.session.remove(OAUTH_PENDING_KEY);
+
+        if (!pending || pending.state !== state) {
+          throw new Error('Sessao OAuth invalida ou expirada. Inicie o login novamente pela extensao.');
+        }
+        if (Date.now() - pending.createdAt > 10 * 60 * 1000) {
+          throw new Error('Tempo limite de autenticacao excedido. Tente novamente.');
+        }
+
+        const redirectUri = chrome.runtime.getURL('oauth_callback.html');
+        const tokenRes = await fetch(`${pending.baseUrl}/api/v1/extension/oauth/token`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            code,
+            redirect_uri: redirectUri,
+            code_verifier: pending.codeVerifier
+          })
+        });
+        const tokenData = (await tokenRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          access_token?: string;
+          error?: string;
+          user?: { id?: string; name?: string; email?: string; role?: string };
+        };
+        if (!tokenRes.ok || !tokenData.ok || !tokenData.access_token) {
+          throw new Error(tokenData.error || `Falha ao validar autorizacao (${tokenRes.status}).`);
+        }
+
+        const curSettings = await getSettings();
+        const updatedSettings = await saveSettings({
+          painelAgy: {
+            ...curSettings.painelAgy,
+            baseUrl: pending.baseUrl,
+            apiToken: tokenData.access_token
+          }
+        });
+        await connectCloudTunnel(true);
+        chrome.runtime.sendMessage({ type: 'SETTINGS_UPDATED', payload: updatedSettings }).catch(() => {});
+        sendResponse({ ok: true, data: { user: tokenData.user, baseUrl: pending.baseUrl } });
+        break;
+      }
+
+      case 'DISCONNECT_CLOUD_ACCOUNT': {
+        const curSettings = await getSettings();
+        const updatedSettings = await saveSettings({
+          painelAgy: {
+            ...curSettings.painelAgy,
+            apiToken: ''
+          }
+        });
+        await connectCloudTunnel(true);
+        chrome.runtime.sendMessage({ type: 'SETTINGS_UPDATED', payload: updatedSettings }).catch(() => {});
+        sendResponse({ ok: true, data: updatedSettings });
         break;
       }
 

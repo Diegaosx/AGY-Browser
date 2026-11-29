@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AGY Browser",
-  "version": "0.5.10",
+  "version": "0.6.0",
   "description": "Assistente de IA no painel lateral para ler paginas, automatizar tarefas com seguranca e analisar imagens.",
   "minimum_chrome_version": "116",
   "permissions": [
@@ -35,6 +35,12 @@
   "side_panel": {
     "default_path": "sidepanel/sidepanel.html"
   },
+  "web_accessible_resources": [
+    {
+      "resources": ["oauth_callback.html", "oauth_callback.js"],
+      "matches": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"]
+    }
+  ],
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
