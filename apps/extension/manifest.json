@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "AGY Browser",
-  "version": "0.6.3",
+  "name": "HubAgy",
+  "version": "0.6.4",
   "description": "Assistente de IA no painel lateral para ler paginas, automatizar tarefas com seguranca e analisar imagens.",
   "minimum_chrome_version": "116",
   "permissions": [
@@ -25,7 +25,7 @@
     "type": "module"
   },
   "action": {
-    "default_title": "AGY Browser",
+    "default_title": "HubAgy",
     "default_icon": {
       "16": "icons/icon-16.png",
       "48": "icons/icon-48.png",

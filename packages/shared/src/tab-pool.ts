@@ -1,4 +1,4 @@
-export const AGENT_TAB_GROUP_TITLE = 'AGY Browser';
+export const AGENT_TAB_GROUP_TITLE = 'HubAgy';
 export const MAX_AGENT_GROUP_TABS = 3;
 export const RECYCLE_TAB_AFTER_NAVIGATIONS = 20;
 

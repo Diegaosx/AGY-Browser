@@ -7,11 +7,11 @@ import {
   selectExistingAgentGroupId
 } from './tab-pool.js';
 
-test('selectExistingAgentGroupId reuses matching AGY Browser group even if preferredGroupId is stale', () => {
+test('selectExistingAgentGroupId reuses matching HubAgy group even if preferredGroupId is stale', () => {
   const groups = [
     { id: 10, title: 'Trabalho' },
-    { id: 42, title: 'AGY Browser' },
-    { id: 99, title: 'AGY Browser' }
+    { id: 42, title: 'HubAgy' },
+    { id: 99, title: 'HubAgy' }
   ];
 
   assert.equal(selectExistingAgentGroupId(groups, null), 42);

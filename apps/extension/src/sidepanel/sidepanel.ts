@@ -114,7 +114,7 @@ async function loadSavedConversations(): Promise<void> {
 
 async function persistActiveConversation(): Promise<void> {
   if (uiItems.length === 0) return;
-  const firstUser = uiItems.find((item) => item.kind === 'user')?.text || 'Conversa AGY Browser';
+  const firstUser = uiItems.find((item) => item.kind === 'user')?.text || 'Conversa HubAgy';
   const title = firstUser.replace(/\s+/g, ' ').trim().slice(0, 48);
 
   const entry: SavedConversation = {
@@ -254,9 +254,9 @@ function openAddSkillView(prefillPrompt = ''): void {
 }
 
 function showView(view: 'chat' | 'painel' | 'policy' | 'bridge' | 'audit' | 'details' | 'legal' | 'skills'): void {
-  const firstUserTitle = uiItems.find((i) => i.kind === 'user')?.text?.replace(/\s+/g, ' ').trim().slice(0, 34);
+  const firstUserTitle = uiItems.find((i) => i.kind === 'user')?.text?.replace(/\s+/g, ' ').trim().slice(0, 34) || '';
   const titles: Record<typeof view, string> = {
-    chat: firstUserTitle || 'AGY Browser',
+    chat: firstUserTitle,
     painel: 'Conexao Painel AGY',
     policy: 'Politicas por Dominio',
     bridge: 'Ponte MCP Hibrida',
@@ -266,7 +266,9 @@ function showView(view: 'chat' | 'painel' | 'policy' | 'bridge' | 'audit' | 'det
     skills: 'Adicionar Habilidade'
   };
 
-  el<HTMLSpanElement>('topbar-title').textContent = titles[view];
+  const topbarTitle = el<HTMLSpanElement>('topbar-title');
+  topbarTitle.textContent = titles[view];
+  topbarTitle.classList.toggle('hidden', view === 'chat' && !firstUserTitle);
   el<HTMLButtonElement>('btn-back-chat').classList.toggle('hidden', view === 'chat');
   el<HTMLElement>('view-chat').classList.toggle('hidden', view !== 'chat');
 
@@ -281,8 +283,10 @@ function updateTopbarChatControls(): void {
   const inChat = !el<HTMLElement>('view-chat').classList.contains('hidden');
   el<HTMLButtonElement>('btn-new-chat').classList.toggle('hidden', !inChat || uiItems.length === 0);
   if (inChat) {
-    const firstUserTitle = uiItems.find((i) => i.kind === 'user')?.text?.replace(/\s+/g, ' ').trim().slice(0, 34);
-    el<HTMLSpanElement>('topbar-title').textContent = firstUserTitle || 'AGY Browser';
+    const firstUserTitle = uiItems.find((i) => i.kind === 'user')?.text?.replace(/\s+/g, ' ').trim().slice(0, 34) || '';
+    const topbarTitle = el<HTMLSpanElement>('topbar-title');
+    topbarTitle.textContent = firstUserTitle;
+    topbarTitle.classList.toggle('hidden', !firstUserTitle);
   }
 }
 
@@ -553,7 +557,7 @@ function createResponseActionBar(item: UiChatItem): HTMLElement {
 
   const disclaimer = document.createElement('div');
   disclaimer.className = 'ai-disclaimer';
-  disclaimer.textContent = 'O AGY Browser e uma IA e pode cometer erros.';
+  disclaimer.textContent = 'O HubAgy e uma IA e pode cometer erros.';
 
   container.appendChild(bar);
   container.appendChild(disclaimer);
@@ -1594,7 +1598,7 @@ function bindEvents(): void {
     closeResponseMenu();
     if (!item?.text) return;
     await navigator.clipboard.writeText(item.text).catch(() => {});
-    const subject = encodeURIComponent((item.promptText || 'Rascunho AGY Browser').slice(0, 80));
+    const subject = encodeURIComponent((item.promptText || 'Rascunho HubAgy').slice(0, 80));
     const body = encodeURIComponent(item.text.slice(0, 1800));
     await chrome.tabs.create({
       url: `https://mail.google.com/mail/?view=cm&fs=1&su=${subject}&body=${body}`,

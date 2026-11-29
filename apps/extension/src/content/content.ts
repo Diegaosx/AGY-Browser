@@ -678,7 +678,7 @@ function startRegionSelection() {
   });
 
   const bannerText = document.createElement('span');
-  bannerText.textContent = 'Selecione qualquer regiao da tela para enviar ao AGY Browser';
+  bannerText.textContent = 'Selecione qualquer regiao da tela para enviar ao HubAgy';
   const cancelBtn = document.createElement('button');
   cancelBtn.type = 'button';
   cancelBtn.textContent = 'Cancelar';
@@ -859,7 +859,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         });
         return false;
       case 'SHOW_INDICATOR':
-        showIndicator(String(message.label || 'AGY Browser ativo'));
+        showIndicator(String(message.label || 'HubAgy ativo'));
         sendResponse({ ok: true });
         return false;
       case 'HIDE_INDICATOR':
