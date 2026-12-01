@@ -39,7 +39,42 @@ async function sendCdp<T = unknown>(tabId: number, method: string, params?: Reco
   return (await chrome.debugger.sendCommand({ tabId }, method, params)) as T;
 }
 
-export async function captureTabScreenshot(tabId: number, fullPage = false): Promise<string> {
+export interface ScreenshotOptions {
+  fullPage?: boolean;
+  format?: 'png' | 'jpeg';
+  quality?: number;
+}
+
+async function sendCdpWithTimeout<T = unknown>(
+  tabId: number,
+  method: string,
+  params?: Record<string, unknown>,
+  timeoutMs = 5000
+): Promise<T> {
+  return await Promise.race([
+    sendCdp<T>(tabId, method, params),
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error(`CDP_TIMEOUT:${method}`)), timeoutMs)
+    )
+  ]);
+}
+
+export async function captureTabScreenshot(
+  tabId: number,
+  fullPageOrOptions: boolean | ScreenshotOptions = false,
+  extraOptions?: ScreenshotOptions
+): Promise<string> {
+  const opts: ScreenshotOptions =
+    typeof fullPageOrOptions === 'object' && fullPageOrOptions !== null
+      ? fullPageOrOptions
+      : { ...(extraOptions || {}), fullPage: Boolean(fullPageOrOptions) };
+
+  const fullPage = Boolean(opts.fullPage);
+  const format: 'png' | 'jpeg' = opts.format === 'jpeg' ? 'jpeg' : 'png';
+  const quality = format === 'jpeg' ? Math.min(Math.max(Math.round(Number(opts.quality) || 80), 30), 100) : undefined;
+  const cdpCaptureParams: Record<string, unknown> = { format };
+  if (quality !== undefined) cdpCaptureParams.quality = quality;
+
   try {
     if (fullPage) {
       const metrics = await sendCdp<{ contentSize?: { width: number; height: number } }>(
@@ -49,20 +84,20 @@ export async function captureTabScreenshot(tabId: number, fullPage = false): Pro
       const width = Math.min(metrics.contentSize?.width || 1280, 2560);
       const height = Math.min(metrics.contentSize?.height || 800, 8000);
       const result = await sendCdp<{ data: string }>(tabId, 'Page.captureScreenshot', {
-        format: 'png',
+        ...cdpCaptureParams,
         clip: { x: 0, y: 0, width, height, scale: 1 },
         captureBeyondViewport: true
       });
-      return `data:image/png;base64,${result.data}`;
+      return `data:image/${format};base64,${result.data}`;
     }
 
-    const result = await sendCdp<{ data: string }>(tabId, 'Page.captureScreenshot', {
-      format: 'png'
-    });
-    return `data:image/png;base64,${result.data}`;
+    const result = await sendCdp<{ data: string }>(tabId, 'Page.captureScreenshot', cdpCaptureParams);
+    return `data:image/${format};base64,${result.data}`;
   } catch {
     const tab = await chrome.tabs.get(tabId);
-    return await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+    const visibleOpts: chrome.tabs.CaptureVisibleTabOptions = { format };
+    if (quality !== undefined) visibleOpts.quality = quality;
+    return await chrome.tabs.captureVisibleTab(tab.windowId, visibleOpts);
   }
 }
 
@@ -72,6 +107,7 @@ export interface ComputerActionParams {
   y?: number;
   text?: string;
   key?: string;
+  deltaX?: number;
   deltaY?: number;
 }
 
@@ -81,6 +117,10 @@ const KEY_CODE_MAP: Record<string, { keyCode: number; code: string }> = {
   Escape: { keyCode: 27, code: 'Escape' },
   Backspace: { keyCode: 8, code: 'Backspace' },
   Delete: { keyCode: 46, code: 'Delete' },
+  PageUp: { keyCode: 33, code: 'PageUp' },
+  PageDown: { keyCode: 34, code: 'PageDown' },
+  End: { keyCode: 35, code: 'End' },
+  Home: { keyCode: 36, code: 'Home' },
   ArrowUp: { keyCode: 38, code: 'ArrowUp' },
   ArrowDown: { keyCode: 40, code: 'ArrowDown' },
   ArrowLeft: { keyCode: 37, code: 'ArrowLeft' },
@@ -151,15 +191,21 @@ export async function runComputerAction(tabId: number, params: ComputerActionPar
       return { ok: true, action: 'press_key', key };
     }
     case 'scroll': {
+      const deltaX = Number(params.deltaX ?? 0);
       const deltaY = Number(params.deltaY ?? 450);
-      await sendCdp(tabId, 'Input.dispatchMouseEvent', {
-        type: 'mouseWheel',
-        x: x || 300,
-        y: y || 300,
-        deltaX: 0,
-        deltaY
-      });
-      return { ok: true, action: 'scroll', deltaY };
+      await sendCdpWithTimeout(
+        tabId,
+        'Input.dispatchMouseEvent',
+        {
+          type: 'mouseWheel',
+          x: x || 300,
+          y: y || 300,
+          deltaX,
+          deltaY
+        },
+        2000
+      );
+      return { ok: true, action: 'scroll', deltaX, deltaY };
     }
     default:
       throw new Error(`Acao computer nao suportada: ${String(params.action)}`);

@@ -763,12 +763,19 @@ export async function executeTool(
         const tab = targetTab!;
         if (tab.id === undefined) throw new Error('Tab invalida.');
         recordTabUsage(tab.id);
-        const dataUrl = await captureTabScreenshot(tab.id, Boolean(rawArgs.fullPage));
+        const format = rawArgs.format === 'jpeg' || rawArgs.format === 'jpg' ? 'jpeg' : 'png';
+        const quality = typeof rawArgs.quality === 'number' ? rawArgs.quality : undefined;
+        const dataUrl = await captureTabScreenshot(tab.id, {
+          fullPage: Boolean(rawArgs.fullPage),
+          format,
+          quality
+        });
+        const detectedMime = dataUrl.startsWith('data:image/jpeg') ? 'image/jpeg' : 'image/png';
         result = {
           tabId: tab.id,
           url: tab.url,
           title: tab.title,
-          mimeType: 'image/png',
+          mimeType: detectedMime,
           dataUrl
         };
         break;
@@ -778,8 +785,23 @@ export async function executeTool(
         const tab = targetTab!;
         if (tab.id === undefined) throw new Error('Tab invalida.');
         recordTabUsage(tab.id);
+        const compAction = rawArgs.action as ComputerActionParams['action'];
+        const deltaX = typeof rawArgs.deltaX === 'number' ? rawArgs.deltaX : 0;
+        const deltaY = typeof rawArgs.deltaY === 'number' ? rawArgs.deltaY : 450;
         let x = typeof rawArgs.x === 'number' ? rawArgs.x : undefined;
         let y = typeof rawArgs.y === 'number' ? rawArgs.y : undefined;
+
+        if (compAction === 'scroll' && !tab.active) {
+          result = await sendToTab(tab.id, {
+            type: 'SCROLL_BY',
+            deltaX,
+            deltaY,
+            refId: typeof rawArgs.refId === 'string' ? rawArgs.refId.trim() : undefined,
+            x,
+            y
+          });
+          break;
+        }
 
         if ((x === undefined || y === undefined) && typeof rawArgs.refId === 'string' && rawArgs.refId.trim()) {
           const center = await sendToTab<{ x: number; y: number }>(tab.id, {
@@ -790,18 +812,35 @@ export async function executeTool(
           y = center.y;
         }
 
-        await sendToTab(tab.id, { type: 'SHOW_INDICATOR', label: `AGY: ${String(rawArgs.action)}` }).catch(() => {});
+        chrome.tabs.sendMessage(tab.id, { type: 'SHOW_INDICATOR', label: `AGY: ${String(rawArgs.action)}` }).catch(() => {});
         try {
-          result = await runComputerAction(tab.id, {
-            action: rawArgs.action as ComputerActionParams['action'],
-            x,
-            y,
-            text: typeof rawArgs.text === 'string' ? rawArgs.text : undefined,
-            key: typeof rawArgs.key === 'string' ? rawArgs.key : undefined,
-            deltaY: typeof rawArgs.deltaY === 'number' ? rawArgs.deltaY : undefined
-          });
+          try {
+            result = await runComputerAction(tab.id, {
+              action: compAction,
+              x,
+              y,
+              text: typeof rawArgs.text === 'string' ? rawArgs.text : undefined,
+              key: typeof rawArgs.key === 'string' ? rawArgs.key : undefined,
+              deltaX: typeof rawArgs.deltaX === 'number' ? rawArgs.deltaX : undefined,
+              deltaY: typeof rawArgs.deltaY === 'number' ? rawArgs.deltaY : undefined
+            });
+          } catch (cdpErr) {
+            const msg = cdpErr instanceof Error ? cdpErr.message : String(cdpErr);
+            if (compAction === 'scroll' && msg.includes('CDP_TIMEOUT')) {
+              result = await sendToTab(tab.id, {
+                type: 'SCROLL_BY',
+                deltaX,
+                deltaY,
+                refId: typeof rawArgs.refId === 'string' ? rawArgs.refId.trim() : undefined,
+                x,
+                y
+              });
+            } else {
+              throw cdpErr;
+            }
+          }
         } finally {
-          await sendToTab(tab.id, { type: 'HIDE_INDICATOR' }).catch(() => {});
+          chrome.tabs.sendMessage(tab.id, { type: 'HIDE_INDICATOR' }).catch(() => {});
         }
         break;
       }
@@ -813,7 +852,7 @@ export async function executeTool(
         const refId = String(rawArgs.refId || '').trim();
         if (!refId) throw new Error('Parametro "refId" obrigatorio para form_input.');
 
-        await sendToTab(tab.id, { type: 'SHOW_INDICATOR', label: 'AGY: preenchendo campo' }).catch(() => {});
+        chrome.tabs.sendMessage(tab.id, { type: 'SHOW_INDICATOR', label: 'AGY: preenchendo campo' }).catch(() => {});
         try {
           result = await sendToTab(tab.id, {
             type: 'FORM_INPUT',
@@ -822,7 +861,7 @@ export async function executeTool(
             submit: Boolean(rawArgs.submit)
           });
         } finally {
-          await sendToTab(tab.id, { type: 'HIDE_INDICATOR' }).catch(() => {});
+          chrome.tabs.sendMessage(tab.id, { type: 'HIDE_INDICATOR' }).catch(() => {});
         }
         break;
       }

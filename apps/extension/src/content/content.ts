@@ -475,7 +475,16 @@ function applyFormInput(refId: string, value: string | boolean, submit = false) 
     } else {
       const strValue = String(value);
       setNativeValue(el, strValue);
-      el.dispatchEvent(new Event('input', { bubbles: true }));
+      try {
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: strValue }));
+      } catch {
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      if (strValue && (el.getAttribute('role') === 'combobox' || el.hasAttribute('aria-autocomplete'))) {
+        const lastChar = strValue.slice(-1);
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: lastChar, bubbles: true }));
+        el.dispatchEvent(new KeyboardEvent('keyup', { key: lastChar, bubbles: true }));
+      }
       el.dispatchEvent(new Event('change', { bubbles: true }));
     }
   } else if (el instanceof HTMLTextAreaElement) {
@@ -532,6 +541,58 @@ function getElementCenter(refId: string) {
   return {
     x: Math.round(rect.left + rect.width / 2),
     y: Math.round(rect.top + rect.height / 2)
+  };
+}
+
+function applyScrollBy(deltaX = 0, deltaY = 450, refId?: string, x?: number, y?: number) {
+  let target: HTMLElement | null = null;
+  if (refId) {
+    try {
+      target = findElementByRef(refId);
+    } catch {
+      target = null;
+    }
+  } else if (typeof x === 'number' && typeof y === 'number') {
+    target = document.elementFromPoint(x, y) as HTMLElement | null;
+  }
+
+  let scrollable: HTMLElement | null = null;
+  let cur: HTMLElement | null = target;
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    const style = window.getComputedStyle(cur);
+    const canScrollY =
+      (style.overflowY === 'auto' || style.overflowY === 'scroll') && cur.scrollHeight > cur.clientHeight + 2;
+    const canScrollX =
+      (style.overflowX === 'auto' || style.overflowX === 'scroll') && cur.scrollWidth > cur.clientWidth + 2;
+    if ((deltaY !== 0 && canScrollY) || (deltaX !== 0 && canScrollX)) {
+      scrollable = cur;
+      break;
+    }
+    cur = cur.parentElement;
+  }
+
+  if (scrollable) {
+    scrollable.scrollBy({ left: deltaX, top: deltaY, behavior: 'auto' });
+    return {
+      ok: true,
+      action: 'scroll',
+      deltaX,
+      deltaY,
+      target: scrollable.tagName.toLowerCase(),
+      scrollX: Math.round(scrollable.scrollLeft),
+      scrollY: Math.round(scrollable.scrollTop)
+    };
+  }
+
+  window.scrollBy({ left: deltaX, top: deltaY, behavior: 'auto' });
+  return {
+    ok: true,
+    action: 'scroll',
+    deltaX,
+    deltaY,
+    target: 'window',
+    scrollX: Math.round(window.scrollX),
+    scrollY: Math.round(window.scrollY)
   };
 }
 
@@ -846,6 +907,18 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         sendResponse({
           ok: true,
           data: getElementCenter(String(message.refId))
+        });
+        return false;
+      case 'SCROLL_BY':
+        sendResponse({
+          ok: true,
+          data: applyScrollBy(
+            Number(message.deltaX ?? 0),
+            Number(message.deltaY ?? 450),
+            typeof message.refId === 'string' ? message.refId : undefined,
+            typeof message.x === 'number' ? message.x : undefined,
+            typeof message.y === 'number' ? message.y : undefined
+          )
         });
         return false;
       case 'INSPECT_ELEMENT':

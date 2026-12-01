@@ -256,6 +256,11 @@ function openCloudSocket(cloudWsUrl: string, apiToken: string): Promise<boolean>
         } else if (!cloudManualDisconnect && !cloudAuthRejected) {
           await setCloudState(false, 'Reconectando ao Painel AGY...');
           chrome.alarms.create(CLOUD_RECONNECT_ALARM, { periodInMinutes: 0.5 });
+          setTimeout(() => {
+            if (!cloudWs && !cloudManualDisconnect && !cloudAuthRejected) {
+              void connectCloudTunnel();
+            }
+          }, 1500);
         }
       });
 

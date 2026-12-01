@@ -107,13 +107,15 @@ export const AGY_TOOLS: ToolDefinition[] = [
   },
   {
     name: 'screenshot',
-    description: 'Captura screenshot PNG da aba visivel em base64 (data URL) para analise visual.',
+    description: 'Captura screenshot PNG ou JPEG da aba visivel em base64 (data URL) para analise visual.',
     risk: 'read',
     inputSchema: {
       type: 'object',
       properties: {
         tabId: { type: 'number', description: 'ID da aba (usa aba ativa se omitido).' },
-        fullPage: { type: 'boolean', description: 'Captura pagina inteira via CDP quando suportado.' }
+        fullPage: { type: 'boolean', description: 'Captura pagina inteira via CDP quando suportado.' },
+        format: { type: 'string', enum: ['png', 'jpeg'], description: 'Formato da imagem (padrao png; use jpeg para ~5-8x menos bytes).' },
+        quality: { type: 'number', description: 'Qualidade JPEG (30 a 100, padrao 80 quando format=jpeg).' }
       }
     }
   },
