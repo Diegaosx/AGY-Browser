@@ -34,6 +34,7 @@ const INTERACTIVE_SELECTOR = [
   '[role="button"]',
   '[role="link"]',
   '[role="textbox"]',
+  '[role="searchbox"]',
   '[role="checkbox"]',
   '[role="radio"]',
   '[role="switch"]',
@@ -44,13 +45,22 @@ const INTERACTIVE_SELECTOR = [
   '[role="menuitemradio"]',
   '[role="tab"]',
   '[role="treeitem"]',
+  '[role="slider"]',
+  '[role="spinbutton"]',
   '[aria-haspopup]',
   '[aria-expanded]',
   '[tabindex="0"]',
   '[onclick]',
-  '[contenteditable="true"]',
+  '[contenteditable]:not([contenteditable="false"])',
   'summary'
 ].join(',');
+
+function normalizeFold(value: string): string {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
 
 let nextRefCounter = 1;
 const refElementMap = new Map<string, HTMLElement>();
@@ -256,12 +266,15 @@ interface ReadPageOptions {
   maxElements?: number;
 }
 
+function isInsidePrimaryArea(el: HTMLElement): boolean {
+  return Boolean(el.closest('main, [role="main"], article'));
+}
+
 function readPageTree(options: ReadPageOptions = {}) {
   const interactiveOnly = Boolean(options.interactiveOnly);
   const inViewportOnly = Boolean(options.inViewportOnly);
   const maxElements = Math.max(10, Math.min(Number(options.maxElements || 220), 500));
-  const queryTerms = (options.query || '')
-    .toLowerCase()
+  const queryTerms = normalizeFold(options.query || '')
     .trim()
     .split(/\s+/)
     .filter(Boolean);
@@ -269,8 +282,10 @@ function readPageTree(options: ReadPageOptions = {}) {
   const roots = collectDomRoots();
   const seen = new Set<HTMLElement>();
   const dialogNodes: Array<{ el: HTMLElement; meta: DomRootEntry }> = [];
-  const viewportNodes: Array<{ el: HTMLElement; meta: DomRootEntry }> = [];
-  const offscreenNodes: Array<{ el: HTMLElement; meta: DomRootEntry }> = [];
+  const mainViewportNodes: Array<{ el: HTMLElement; meta: DomRootEntry }> = [];
+  const otherViewportNodes: Array<{ el: HTMLElement; meta: DomRootEntry }> = [];
+  const mainOffscreenNodes: Array<{ el: HTMLElement; meta: DomRootEntry }> = [];
+  const otherOffscreenNodes: Array<{ el: HTMLElement; meta: DomRootEntry }> = [];
   const structuralNodes: Array<{ el: HTMLElement; meta: DomRootEntry }> = [];
 
   for (const rootEntry of roots) {
@@ -283,22 +298,25 @@ function readPageTree(options: ReadPageOptions = {}) {
 
     for (const overlay of overlays) {
       for (const el of overlay.querySelectorAll<HTMLElement>(INTERACTIVE_SELECTOR)) {
-        if (!seen.has(el)) {
+        if (!seen.has(el) && isVisible(el)) {
           seen.add(el);
           dialogNodes.push({ el, meta: rootEntry });
         }
       }
     }
 
-    // 2. Demais controles interativos, priorizando os visiveis na viewport.
+    // 2. Demais controles interativos, priorizando area principal (<main>) visivel antes de menus laterais.
     for (const el of rootEntry.root.querySelectorAll<HTMLElement>(INTERACTIVE_SELECTOR)) {
       if (seen.has(el) || !isVisible(el)) continue;
       seen.add(el);
       const rect = getElementViewportRect(el);
+      const inMain = isInsidePrimaryArea(el);
       if (isInsideViewport(rect)) {
-        viewportNodes.push({ el, meta: rootEntry });
+        if (inMain) mainViewportNodes.push({ el, meta: rootEntry });
+        else otherViewportNodes.push({ el, meta: rootEntry });
       } else if (!inViewportOnly) {
-        offscreenNodes.push({ el, meta: rootEntry });
+        if (inMain) mainOffscreenNodes.push({ el, meta: rootEntry });
+        else otherOffscreenNodes.push({ el, meta: rootEntry });
       }
     }
 
@@ -312,9 +330,16 @@ function readPageTree(options: ReadPageOptions = {}) {
     }
   }
 
-  const orderedCandidates = [...dialogNodes, ...viewportNodes, ...offscreenNodes, ...structuralNodes];
-  const elements: ExtractedElement[] = [];
-  let totalMatched = 0;
+  const orderedCandidates = [
+    ...dialogNodes,
+    ...mainViewportNodes,
+    ...otherViewportNodes,
+    ...mainOffscreenNodes,
+    ...otherOffscreenNodes,
+    ...structuralNodes
+  ];
+
+  const collected: Array<{ item: ExtractedElement; haystack: string; matchedTerms: number }> = [];
 
   for (const { el, meta } of orderedCandidates) {
     if (!isVisible(el)) continue;
@@ -351,18 +376,13 @@ function readPageTree(options: ReadPageOptions = {}) {
       continue;
     }
 
-    if (queryTerms.length > 0) {
-      const haystack = [text, label, placeholder, value, href, role, tag, el.id]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      if (!queryTerms.every((term) => haystack.includes(term))) {
-        continue;
-      }
-    }
+    const haystack = normalizeFold([text, label, placeholder, value, href, role, tag, el.id].filter(Boolean).join(' '));
+    const matchedTerms =
+      queryTerms.length > 0 ? queryTerms.filter((term) => haystack.includes(term)).length : 0;
 
-    totalMatched++;
-    if (elements.length >= maxElements) continue;
+    if (queryTerms.length > 0 && matchedTerms === 0) {
+      continue;
+    }
 
     const refId = getOrAssignRefId(el);
     const state = readElementState(el);
@@ -389,8 +409,25 @@ function readPageTree(options: ReadPageOptions = {}) {
     if (meta.inShadow) item.inShadow = true;
     if (meta.inIframe) item.inIframe = true;
 
-    elements.push(item);
+    collected.push({ item, haystack, matchedTerms });
   }
+
+  let matchedEntries =
+    queryTerms.length > 0
+      ? collected.filter((c) => c.matchedTerms === queryTerms.length)
+      : collected;
+  let partialMatch = false;
+
+  // Evita retorno "0 elementos" em buscas multi-termo quando apenas parte dos termos aparece na UI.
+  if (queryTerms.length > 1 && matchedEntries.length === 0 && collected.length > 0) {
+    partialMatch = true;
+    matchedEntries = [...collected]
+      .sort((a, b) => b.matchedTerms - a.matchedTerms)
+      .slice(0, Math.min(maxElements, 30));
+  }
+
+  const totalMatched = matchedEntries.length;
+  const elements = matchedEntries.slice(0, maxElements).map((c) => c.item);
 
   const scrollHeight = Math.max(document.documentElement.scrollHeight || 0, document.body?.scrollHeight || 0);
   return {
@@ -407,6 +444,7 @@ function readPageTree(options: ReadPageOptions = {}) {
     elementCount: elements.length,
     totalMatched,
     truncated: totalMatched > elements.length,
+    ...(partialMatch ? { partialMatch: true } : {}),
     shadowAndIframeRootsScanned: roots.length,
     elements
   };
@@ -462,7 +500,20 @@ function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: strin
 }
 
 function applyFormInput(refId: string, value: string | boolean, submit = false) {
-  const el = findElementByRef(refId);
+  let el = findElementByRef(refId);
+  const isDirectlyEditable =
+    el instanceof HTMLInputElement ||
+    el instanceof HTMLTextAreaElement ||
+    el instanceof HTMLSelectElement ||
+    el.isContentEditable;
+  if (!isDirectlyEditable) {
+    const innerEditable = el.querySelector<HTMLElement>(
+      'textarea, input:not([type="hidden"]), select, [contenteditable]:not([contenteditable="false"])'
+    );
+    if (innerEditable) {
+      el = innerEditable;
+    }
+  }
   el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
   el.focus();
 
@@ -514,8 +565,8 @@ function applyFormInput(refId: string, value: string | boolean, submit = false) 
     const inserted = document.execCommand?.('insertText', false, strValue);
     if (!inserted) {
       el.textContent = strValue;
-      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: strValue }));
     }
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: strValue }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
   } else {
     throw new Error(`Elemento ${refId} (${el.tagName.toLowerCase()}) nao e um campo de formulario editavel.`);
@@ -538,6 +589,9 @@ function getElementCenter(refId: string) {
   const el = findElementByRef(refId);
   el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
   const rect = getElementViewportRect(el);
+  if (rect.width <= 1 || rect.height <= 1) {
+    throw new Error(`Elemento "${refId}" nao esta visivel na tela atual. Execute read_page novamente.`);
+  }
   return {
     x: Math.round(rect.left + rect.width / 2),
     y: Math.round(rect.top + rect.height / 2)

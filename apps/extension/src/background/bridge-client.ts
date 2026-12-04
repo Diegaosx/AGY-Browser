@@ -449,11 +449,11 @@ async function connectNativeHost(nativeHostName: string): Promise<boolean> {
   }
 }
 
-export async function connectBridge(): Promise<void> {
+export async function connectBridge(explicit = false): Promise<void> {
   manualDisconnect = false;
   const settings = await getSettings();
-  if (!settings.bridge.enabled) {
-    await disconnectBridge();
+  if (!settings.bridge.enabled && !explicit) {
+    await chrome.alarms.clear(RECONNECT_ALARM);
     return;
   }
 
@@ -461,15 +461,32 @@ export async function connectBridge(): Promise<void> {
   if (nativePort) return;
 
   const { transport, wsUrl, pairingToken, nativeHostName } = settings.bridge;
+  const hasPairingToken = Boolean(pairingToken && pairingToken.trim());
 
-  if (transport === 'websocket' || transport === 'hybrid') {
-    const wsOk = await connectWebSocket(wsUrl, pairingToken);
+  // Sem token de pareamento configurado, o daemon WebSocket local nunca aceita conexao;
+  // evitar tentativas cegas previne spam de ERR_CONNECTION_REFUSED no console do DevTools.
+  if ((transport === 'websocket' || transport === 'hybrid') && hasPairingToken) {
+    const wsOk = await connectWebSocket(wsUrl, pairingToken.trim());
     if (wsOk) return;
   }
 
   if (transport === 'native' || transport === 'hybrid') {
-    const nativeOk = await connectNativeHost(nativeHostName);
-    if (nativeOk) return;
+    if (transport === 'native' || hasPairingToken || explicit) {
+      const nativeOk = await connectNativeHost(nativeHostName);
+      if (nativeOk) return;
+    }
+  }
+
+  if (!hasPairingToken && transport !== 'native') {
+    await chrome.alarms.clear(RECONNECT_ALARM);
+    await setConnected(
+      false,
+      'disconnected',
+      explicit
+        ? 'Informe o Token de Pareamento local na aba Ponte MCP antes de conectar via WebSocket.'
+        : undefined
+    );
+    return;
   }
 
   await setConnected(
@@ -477,7 +494,7 @@ export async function connectBridge(): Promise<void> {
     'disconnected',
     'Daemon MCP local offline. Inicie o servidor MCP ou verifique o token.'
   );
-  chrome.alarms.create(RECONNECT_ALARM, { periodInMinutes: 0.5 });
+  chrome.alarms.create(RECONNECT_ALARM, { periodInMinutes: 2 });
 }
 
 export async function disconnectBridge(): Promise<void> {

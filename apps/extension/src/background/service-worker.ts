@@ -112,13 +112,25 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       }
 
       case 'CONNECT_BRIDGE': {
-        await connectBridge();
+        const currentBridgeSettings = await getSettings();
+        if (!currentBridgeSettings.bridge.enabled) {
+          await saveSettings({
+            bridge: { ...currentBridgeSettings.bridge, enabled: true }
+          });
+        }
+        await connectBridge(true);
         const session = await getSessionState();
         sendResponse({ ok: true, data: session });
         break;
       }
 
       case 'DISCONNECT_BRIDGE': {
+        const currentBridgeSettings = await getSettings();
+        if (currentBridgeSettings.bridge.enabled) {
+          await saveSettings({
+            bridge: { ...currentBridgeSettings.bridge, enabled: false }
+          });
+        }
         await disconnectBridge();
         const session = await getSessionState();
         sendResponse({ ok: true, data: session });

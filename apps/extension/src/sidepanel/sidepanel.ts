@@ -130,7 +130,27 @@ async function persistActiveConversation(): Promise<void> {
     ...savedConversations.filter((c) => c.id !== activeConversationId)
   ].slice(0, MAX_SAVED_CONVERSATIONS);
 
-  await chrome.storage.local.set({ [CONVERSATIONS_KEY]: savedConversations });
+  try {
+    await chrome.storage.local.set({ [CONVERSATIONS_KEY]: savedConversations });
+  } catch {
+    // Caso atinja cota do chrome.storage.local por anexos grandes, compacta imagens antigas e tenta novamente.
+    savedConversations = savedConversations.map((conv, convIdx) =>
+      convIdx === 0
+        ? conv
+        : {
+            ...conv,
+            uiItems: conv.uiItems.map((item) =>
+              item.attachments
+                ? {
+                    ...item,
+                    attachments: item.attachments.map(({ kind, name }) => ({ kind, name }))
+                  }
+                : item
+            )
+          }
+    );
+    await chrome.storage.local.set({ [CONVERSATIONS_KEY]: savedConversations.slice(0, 12) }).catch(() => {});
+  }
   renderMenuConversations();
 }
 
@@ -1485,8 +1505,9 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
     .slice(0, 3)
     .map((a) => ({ name: a.name, dataUrl: a.dataUrl }));
 
+  let emittedFinalStep = false;
   try {
-    await runPainelAgyAgentLoop(
+    const finalReply = await runPainelAgyAgentLoop(
       currentSettings.painelAgy,
       promptForModel,
       {
@@ -1495,6 +1516,7 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
         onStreamStatus: (status) => activity.pushStatus(status.message),
         onStreamPreview: (partial) => activity.setPreview(partial),
         onStepText: (text, meta) => {
+          if (meta) emittedFinalStep = true;
           appendChatMessage('assistant', text, false, true, {
             kind: 'assistant',
             text,
@@ -1523,9 +1545,18 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
         }
       },
       conversationHistory,
-      14,
+      28,
       initialImages
     );
+    if (!emittedFinalStep && finalReply && finalReply.trim()) {
+      appendChatMessage('assistant', finalReply.trim(), false, true, {
+        kind: 'assistant',
+        text: finalReply.trim(),
+        promptText: rawPrompt,
+        rating: null,
+        llmHistoryBeforeLen: historyLenBeforeTurn
+      });
+    }
     await persistActiveConversation();
   } catch (err) {
     appendChatMessage('system', err instanceof Error ? err.message : String(err), true);
@@ -1920,18 +1951,23 @@ function bindEvents(): void {
   });
 
   el<HTMLButtonElement>('btn-save-bridge').addEventListener('click', async () => {
+    const pairingToken = el<HTMLInputElement>('bridge-token').value.trim();
+    const transport = el<HTMLSelectElement>('bridge-transport').value as BridgeTransportMode;
     currentSettings = await sendBg<ExtensionSettings>({
       type: 'SAVE_SETTINGS',
       payload: {
         bridge: {
           ...currentSettings.bridge,
-          transport: el<HTMLSelectElement>('bridge-transport').value as BridgeTransportMode,
+          transport,
           wsUrl: el<HTMLInputElement>('bridge-ws-url').value.trim(),
-          pairingToken: el<HTMLInputElement>('bridge-token').value.trim()
+          pairingToken,
+          enabled: Boolean(pairingToken) || transport === 'native'
         }
       }
     });
-    currentSession = await sendBg<RuntimeSessionState>({ type: 'CONNECT_BRIDGE' });
+    currentSession = await sendBg<RuntimeSessionState>({
+      type: currentSettings.bridge.enabled ? 'CONNECT_BRIDGE' : 'DISCONNECT_BRIDGE'
+    });
     renderStatus();
   });
 

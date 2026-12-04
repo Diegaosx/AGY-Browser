@@ -161,9 +161,27 @@ async function ensureContentScript(tabId: number): Promise<void> {
   });
 }
 
-async function sendToTab<T = unknown>(tabId: number, message: Record<string, unknown>): Promise<T> {
+async function sendToTab<T = unknown>(
+  tabId: number,
+  message: Record<string, unknown>,
+  timeoutMs = 15000
+): Promise<T> {
   await ensureContentScript(tabId);
-  const response = await chrome.tabs.sendMessage(tabId, message);
+  const response = await new Promise<{ ok?: boolean; data?: T; error?: string }>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Tempo limite (${Math.round(timeoutMs / 1000)}s) aguardando resposta da aba ${tabId}.`));
+    }, timeoutMs);
+    chrome.tabs
+      .sendMessage(tabId, message)
+      .then((res) => {
+        clearTimeout(timer);
+        resolve(res);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
   if (!response?.ok) {
     throw new Error(response?.error || 'Erro ao executar comando no content script.');
   }
@@ -763,7 +781,8 @@ export async function executeTool(
         const tab = targetTab!;
         if (tab.id === undefined) throw new Error('Tab invalida.');
         recordTabUsage(tab.id);
-        const format = rawArgs.format === 'jpeg' || rawArgs.format === 'jpg' ? 'jpeg' : 'png';
+        const rawFmt = typeof rawArgs.format === 'string' ? rawArgs.format.toLowerCase() : 'png';
+        const format: 'png' | 'jpeg' = rawFmt === 'jpeg' || rawFmt === 'jpg' ? 'jpeg' : 'png';
         const quality = typeof rawArgs.quality === 'number' ? rawArgs.quality : undefined;
         const dataUrl = await captureTabScreenshot(tab.id, {
           fullPage: Boolean(rawArgs.fullPage),

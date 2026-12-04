@@ -6,6 +6,8 @@ import {
   matchDomainPattern,
   parseUrlTarget
 } from './policy.js';
+import { DEFAULT_BRIDGE_CONFIG } from './protocol.js';
+import { AGY_TOOLS } from './tools.js';
 
 test('parseUrlTarget extracts lowercase protocol and hostname', () => {
   assert.deepEqual(parseUrlTarget('https://Sub.Example.COM/path?a=1'), {
@@ -52,4 +54,16 @@ test('evaluateToolPermission prioritizes block rule over autonomous mode', () =>
     rules: [{ pattern: '*.banco.com.br', action: 'block' }]
   });
   assert.equal(res.decision, 'block');
+});
+
+test('DEFAULT_BRIDGE_CONFIG keeps local bridge disabled by default to avoid localhost WS spam', () => {
+  assert.equal(DEFAULT_BRIDGE_CONFIG.enabled, false);
+  assert.equal(DEFAULT_BRIDGE_CONFIG.pairingToken, '');
+});
+
+test('screenshot tool schema supports png and jpeg format options', () => {
+  const shot = AGY_TOOLS.find((t) => t.name === 'screenshot');
+  assert.ok(shot);
+  assert.deepEqual((shot.inputSchema.properties.format as { enum?: string[] }).enum, ['png', 'jpeg']);
+  assert.ok(shot.inputSchema.properties.quality);
 });

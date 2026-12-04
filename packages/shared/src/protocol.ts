@@ -114,7 +114,7 @@ export const DEFAULT_BRIDGE_CONFIG: BridgeConfig = {
   wsUrl: 'ws://127.0.0.1:17345',
   pairingToken: '',
   nativeHostName: 'com.agy.browser.host',
-  enabled: true
+  enabled: false
 };
 
 export type { AutonomyMode, DomainRule, SecurityPolicyConfig };

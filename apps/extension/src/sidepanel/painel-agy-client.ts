@@ -96,8 +96,18 @@ export async function fetchPainelModels(baseUrl: string, apiToken: string): Prom
 
 function parseToolCall(text: string): { tool: string; args: Record<string, unknown> } | null {
   const tagMatch = text.match(/<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/i);
-  const candidate = tagMatch ? tagMatch[1] : null;
+  let candidate = tagMatch ? tagMatch[1].trim() : null;
   if (!candidate) return null;
+
+  const fenceMatch = candidate.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (fenceMatch) {
+    candidate = fenceMatch[1].trim();
+  }
+  const firstBrace = candidate.indexOf('{');
+  const lastBrace = candidate.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    candidate = candidate.slice(firstBrace, lastBrace + 1);
+  }
 
   try {
     const parsed = JSON.parse(candidate) as { tool?: unknown; args?: unknown };
@@ -168,6 +178,28 @@ async function compressImageDataUrl(
   }
 }
 
+const SSE_IDLE_TIMEOUT_MS = 90000;
+
+async function readChunkWithTimeout(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  idleMs: number
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      reader.read(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reader.cancel().catch(() => {});
+          reject(new HttpStatusError(504, 'Conexao com o servidor ficou sem resposta por muito tempo.'));
+        }, idleMs);
+      })
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 async function readSseCompletion(
   response: Response,
   onStreamPreview?: (partialText: string) => void,
@@ -184,7 +216,7 @@ async function readSseCompletion(
   let announcedPendingTool = '';
 
   while (true) {
-    const { value, done } = await reader.read();
+    const { value, done } = await readChunkWithTimeout(reader, SSE_IDLE_TIMEOUT_MS);
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
 
@@ -285,10 +317,13 @@ async function callPainelChat(
   });
 
   if (!response.ok) {
-    const errText = await response.text().catch(() => '');
+    const rawErr = await response.text().catch(() => '');
+    const cleanErr = /<html|<head|<!doctype/i.test(rawErr)
+      ? `Servidor temporariamente indisponivel (HTTP ${response.status}).`
+      : rawErr.replace(/\s+/g, ' ').trim().slice(0, 300);
     throw new HttpStatusError(
       response.status,
-      `Erro Painel AGY (${response.status}): ${errText.slice(0, 300)}`
+      `Erro Painel AGY (${response.status})${cleanErr ? `: ${cleanErr}` : ''}`
     );
   }
 
@@ -311,7 +346,7 @@ async function callPainelChat(
 
 function isTransientNetworkError(err: unknown): boolean {
   if (err instanceof HttpStatusError) {
-    return err.status === 502 || err.status === 503 || err.status === 504;
+    return err.status === 429 || err.status === 500 || err.status === 502 || err.status === 503 || err.status === 504;
   }
   if (err instanceof TypeError) {
     return true;
@@ -480,7 +515,7 @@ export async function runPainelAgyAgentLoop(
   userPrompt: string,
   callbacks: AgentStepCallbacks,
   history: ChatMessage[] = [],
-  maxSteps = 14,
+  maxSteps = 28,
   initialImages: InitialImageAttachment[] = []
 ): Promise<string> {
   const turnStartedAt = Date.now();
@@ -521,18 +556,31 @@ export async function runPainelAgyAgentLoop(
       }
 
       callbacks.onPhaseChange?.(
-        step === 0 ? 'Pensando com o Antigravity...' : 'Analisando resultado e proximo passo...'
+        step === 0 ? 'Pensando com o Antigravity...' : `Analisando resultado e proximo passo (${step + 1}/${maxSteps})...`
       );
 
-      const assistantText = await callPainelChatWithRetry(
-        config,
-        buildPayloadMessages(history),
-        callbacks
-      );
+      let assistantText = '';
+      for (let emptyRetry = 0; emptyRetry < 2; emptyRetry++) {
+        assistantText = await callPainelChatWithRetry(
+          config,
+          buildPayloadMessages(history),
+          callbacks
+        );
+        if (assistantText.trim()) break;
+        if (emptyRetry === 0 && !callbacks.signal.aborted) {
+          callbacks.onPhaseChange?.('Resposta veio vazia, tentando novamente...');
+          await sleepWithAbort(1500, callbacks.signal);
+        }
+      }
+
+      if (!assistantText.trim()) {
+        throw new Error('O servidor encerrou a resposta sem conteudo. Tente enviar novamente.');
+      }
+
       const call = parseToolCall(assistantText);
 
       if (!call) {
-        const cleanFinal = assistantText.trim() || 'Tarefa concluida.';
+        const cleanFinal = assistantText.trim();
         stripOldImagesInHistory();
         history.push({ role: 'assistant', content: cleanFinal });
         producedAssistantStep = true;
@@ -598,7 +646,23 @@ export async function runPainelAgyAgentLoop(
       }
     }
 
-    return 'Limite maximo de passos atingido para esta tarefa.';
+    const limitMsg =
+      `### Limite de etapas atingido\n` +
+      `Executei **${toolsUsed.length} acoes** nesta rodada (${maxSteps} etapas), mas a tarefa na pagina ainda nao foi finalizada.\n\n` +
+      `- **Proximo passo:** clique em **Continuar tarefa** abaixo (ou envie \`continuar\`) para eu prosseguir exatamente do ponto atual.\n` +
+      `<suggestions>["Continuar tarefa","Descrever em que ponto parou"]</suggestions>`;
+
+    stripOldImagesInHistory();
+    history.push({ role: 'assistant', content: limitMsg });
+    producedAssistantStep = true;
+    callbacks.onStepText(limitMsg, {
+      modelId,
+      modelLabel: getModelDisplayName(modelId),
+      durationMs: Date.now() - turnStartedAt,
+      toolsUsed: [...toolsUsed],
+      sources: Array.from(sourcesMap.values())
+    });
+    return limitMsg;
   } catch (err) {
     stripOldImagesInHistory();
     if (!producedAssistantStep) {
