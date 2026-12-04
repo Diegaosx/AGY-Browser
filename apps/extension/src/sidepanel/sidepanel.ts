@@ -1178,40 +1178,65 @@ function openPlusMenu(showAllTabs = false): void {
   el<SVGElement>('icon-plus-close').classList.remove('hidden');
 }
 
+function setStatusButtonVisual(
+  btn: HTMLButtonElement,
+  className: string,
+  tooltip: string,
+  svgInner: string
+): void {
+  btn.className = `status-icon-btn ${className}`;
+  btn.dataset.tooltip = tooltip;
+  btn.setAttribute('aria-label', tooltip);
+  btn.innerHTML = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${svgInner}</svg>`;
+}
+
+const ICON_CLOUD_AND_MCP = '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />';
+const ICON_CLOUD_CONNECTED = '<path d="M5 12.55a11 11 0 0 1 14.08 0" /><path d="M1.42 9a16 16 0 0 1 21.16 0" /><path d="M8.53 16.11a6 6 0 0 1 6.95 0" /><circle cx="12" cy="20" r="1" fill="currentColor" />';
+const ICON_MCP_LOCAL = '<path d="M12 22v-5" /><path d="M9 8V2" /><path d="M15 8V2" /><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />';
+const ICON_OFFLINE = '<line x1="2" y1="2" x2="22" y2="22" /><path d="M8.5 16.5a5 5 0 0 1 7 0" /><path d="M2 8.82a15 15 0 0 1 4.17-2.65" /><path d="M10.66 5c4.01-.36 8.14.9 11.34 3.76" /><path d="M16.85 11.25a10 10 0 0 1 2.22 1.68" /><circle cx="12" cy="20" r="1" fill="currentColor" />';
+
+const MODE_ICON_CONFIG: Record<AutonomyMode, { cls: string; tip: string; svg: string }> = {
+  assisted: {
+    cls: 'status-pill-assisted',
+    tip: 'Modo Assistido: solicita aprovacao antes de agir fora dos sites permitidos',
+    svg: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><polyline points="16 11 18 13 22 9" />'
+  },
+  readonly: {
+    cls: 'status-pill-readonly',
+    tip: 'Somente Leitura: apenas le a pagina e bloqueia cliques e formularios',
+    svg: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" /><circle cx="12" cy="12" r="3" />'
+  },
+  autonomous: {
+    cls: 'status-pill-autonomous',
+    tip: 'Modo Autonomo: executa acoes automaticamente respeitando bloqueios de seguranca',
+    svg: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />'
+  }
+};
+
 function renderStatus(): void {
-  const bridgePill = el<HTMLSpanElement>('bridge-pill');
+  const bridgePill = el<HTMLButtonElement>('bridge-pill');
   const hasCloudToken = Boolean((currentSettings.painelAgy?.apiToken || '').trim());
 
   if (currentSession.cloudConnected && currentSession.bridgeConnected) {
-    bridgePill.textContent = 'Chrome + MCP Conectados';
-    bridgePill.title = 'Tunel local e nuvem ativos';
-    bridgePill.className = 'status-pill status-pill-ok';
+    setStatusButtonVisual(bridgePill, 'status-pill-ok', 'Chrome + MCP Conectados: nuvem e ponte local ativos', ICON_CLOUD_AND_MCP);
     bridgePill.classList.remove('hidden');
   } else if (currentSession.cloudConnected) {
-    bridgePill.textContent = 'Chrome Conectado';
-    bridgePill.title = 'Conectado na nuvem';
-    bridgePill.className = 'status-pill status-pill-ok';
+    setStatusButtonVisual(bridgePill, 'status-pill-ok', 'Chrome Conectado: online e pronto para uso', ICON_CLOUD_CONNECTED);
     bridgePill.classList.remove('hidden');
   } else if (currentSession.bridgeConnected) {
-    bridgePill.textContent = currentSession.bridgeTransport === 'native' ? 'MCP Native' : 'MCP Ativo';
-    bridgePill.title = 'Conectado via ponte local MCP';
-    bridgePill.className = 'status-pill status-pill-ok';
+    const mcpLabel = currentSession.bridgeTransport === 'native' ? 'MCP Native: ponte local ativa' : 'MCP Ativo: ponte local conectada';
+    setStatusButtonVisual(bridgePill, 'status-pill-ok', mcpLabel, ICON_MCP_LOCAL);
     bridgePill.classList.remove('hidden');
   } else if (hasCloudToken) {
-    bridgePill.textContent = 'Servidor Offline';
-    bridgePill.title = currentSession.cloudError || 'Reconectando ao servidor...';
-    bridgePill.className = 'status-pill status-pill-muted';
+    const offTip = currentSession.cloudError ? `Offline: ${currentSession.cloudError}` : 'Offline: reconectando...';
+    setStatusButtonVisual(bridgePill, 'status-pill-offline', offTip, ICON_OFFLINE);
     bridgePill.classList.remove('hidden');
   } else {
     bridgePill.classList.add('hidden');
   }
 
-  const modeLabel: Record<AutonomyMode, string> = {
-    assisted: 'Assistido',
-    readonly: 'Somente Leitura',
-    autonomous: 'Autonomo'
-  };
-  el<HTMLSpanElement>('mode-pill').textContent = modeLabel[currentSettings.policy.mode];
+  const modeCfg = MODE_ICON_CONFIG[currentSettings.policy.mode] || MODE_ICON_CONFIG.assisted;
+  setStatusButtonVisual(el<HTMLButtonElement>('mode-pill'), modeCfg.cls, modeCfg.tip, modeCfg.svg);
 
   const errBox = el<HTMLDivElement>('bridge-error');
   const activeErr = !currentSession.cloudConnected && hasCloudToken && currentSession.cloudError
@@ -1576,6 +1601,52 @@ async function handleEmergencyStop(): Promise<void> {
 function bindEvents(): void {
   el<HTMLButtonElement>('btn-back-chat').addEventListener('click', () => showView('chat'));
   el<HTMLButtonElement>('btn-new-chat').addEventListener('click', () => startNewConversation());
+
+  // Tooltip interativo (hover e clique) para os icones de status no topo
+  const statusTooltip = el<HTMLDivElement>('status-tooltip');
+  let pinnedTooltipTarget: HTMLElement | null = null;
+  const showStatusTooltip = (target: HTMLElement) => {
+    const text = target.dataset.tooltip || target.getAttribute('aria-label') || '';
+    if (!text) return;
+    statusTooltip.textContent = text;
+    statusTooltip.classList.remove('hidden');
+    const rect = target.getBoundingClientRect();
+    const tipWidth = statusTooltip.offsetWidth || 220;
+    const left = Math.max(8, Math.min(window.innerWidth - tipWidth - 8, rect.left));
+    statusTooltip.style.left = `${left}px`;
+    statusTooltip.style.top = `${rect.bottom + 8}px`;
+  };
+  const hideStatusTooltip = () => {
+    statusTooltip.classList.add('hidden');
+    pinnedTooltipTarget = null;
+  };
+  for (const id of ['mode-pill', 'bridge-pill', 'security-pill']) {
+    const btn = el<HTMLButtonElement>(id);
+    btn.addEventListener('mouseenter', () => {
+      if (!pinnedTooltipTarget) showStatusTooltip(btn);
+    });
+    btn.addEventListener('mouseleave', () => {
+      if (!pinnedTooltipTarget) hideStatusTooltip();
+    });
+    btn.addEventListener('focus', () => {
+      if (!pinnedTooltipTarget) showStatusTooltip(btn);
+    });
+    btn.addEventListener('blur', () => {
+      if (!pinnedTooltipTarget) hideStatusTooltip();
+    });
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (pinnedTooltipTarget === btn) {
+        hideStatusTooltip();
+      } else {
+        pinnedTooltipTarget = btn;
+        showStatusTooltip(btn);
+      }
+    });
+  }
+  document.addEventListener('click', () => {
+    if (pinnedTooltipTarget) hideStatusTooltip();
+  });
 
   el<HTMLButtonElement>('btn-menu').addEventListener('click', () => {
     const isHidden = el<HTMLElement>('menu-popover').classList.contains('hidden');

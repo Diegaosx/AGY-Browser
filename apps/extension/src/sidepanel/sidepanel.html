@@ -15,8 +15,14 @@
         </svg>
       </button>
       <span id="topbar-title" class="topbar-title hidden"></span>
-      <span id="mode-pill" class="status-pill">Assistido</span>
-      <span id="bridge-pill" class="status-pill status-pill-muted hidden">MCP</span>
+      <button id="mode-pill" class="status-icon-btn status-pill-assisted" type="button" aria-label="Modo Assistido" data-tooltip="Modo Assistido: solicita aprovacao fora dos sites permitidos"></button>
+      <button id="bridge-pill" class="status-icon-btn status-pill-muted hidden" type="button" aria-label="Status da conexao" data-tooltip="Conectando..."></button>
+      <button id="security-pill" class="status-icon-btn status-pill-ok" type="button" aria-label="Aviso de seguranca" data-tooltip="Por seguranca: nao faz login, descarta senhas na hora e bloqueia bancos e exclusoes.">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          <path d="M9 12l2 2 4-4" />
+        </svg>
+      </button>
     </div>
     <div class="topbar-right">
       <button id="btn-new-chat" class="icon-btn hidden" type="button" title="Nova conversa" aria-label="Nova conversa">
@@ -34,6 +40,8 @@
       </button>
     </div>
   </header>
+
+  <div id="status-tooltip" class="status-tooltip hidden" role="tooltip"></div>
 
   <!-- Popover flutuante estilo Gemini -->
   <div id="menu-backdrop" class="menu-backdrop hidden"></div>
@@ -170,13 +178,7 @@
         </button>
       </div>
 
-      <div class="trust-badge-note" aria-label="Aviso permanente de seguranca">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-          <path d="M9 12l2 2 4-4" />
-        </svg>
-        <span>Por seguranca: nao faz login, descarta senhas na hora e bloqueia bancos e exclusoes.</span>
-      </div>
+
     </div>
 
     <div id="chat-feed" class="chat-feed hidden"></div>

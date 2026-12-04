@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "HUBAGY",
-  "version": "0.6.10",
+  "version": "0.6.11",
   "description": "Assistente de IA no painel lateral para ler paginas, automatizar tarefas com seguranca e analisar imagens.",
   "minimum_chrome_version": "116",
   "permissions": [
