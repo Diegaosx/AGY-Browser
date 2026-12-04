@@ -39,10 +39,10 @@ async function runCallback(): Promise<void> {
       throw new Error(res?.error || 'Falha ao concluir autenticacao.');
     }
 
-    const email = res.data?.user?.email || res.data?.user?.name || 'Painel AGY';
+    const email = res.data?.user?.email || res.data?.user?.name || 'sua conta';
     titleEl.textContent = 'Chrome conectado com sucesso';
     titleEl.className = 'status-ok';
-    msgEl.textContent = `Conta (${email}) vinculada a extensao HubAgy. Voce ja pode usar o painel lateral e o chat do Painel AGY.`;
+    msgEl.textContent = `Conta (${email}) conectada com sucesso. Voce ja pode voltar ao painel lateral.`;
     closeBtn.classList.remove('hidden');
 
     setTimeout(() => {

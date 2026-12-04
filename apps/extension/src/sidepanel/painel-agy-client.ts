@@ -73,7 +73,7 @@ export function normalizeBaseUrl(rawUrl: string): string {
   const parsed = new URL(withScheme);
   const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
   if (parsed.protocol === 'http:' && !isLocal) {
-    throw new Error('Por seguranca, a URL do Painel AGY deve usar HTTPS.');
+    throw new Error('Por seguranca, a URL deve usar HTTPS.');
   }
   return parsed.toString().replace(/\/+$/, '');
 }
@@ -88,7 +88,7 @@ export async function fetchPainelModels(baseUrl: string, apiToken: string): Prom
 
   const res = await fetch(url, { headers });
   if (!res.ok) {
-    throw new Error(`Painel AGY retornou HTTP ${res.status}`);
+    throw new Error(`Servidor retornou HTTP ${res.status}`);
   }
   const json = (await res.json()) as { data?: PainelModel[] };
   return Array.isArray(json.data) ? json.data : [];
@@ -295,7 +295,7 @@ async function callPainelChat(
 ): Promise<string> {
   const token = config.apiToken.trim();
   if (!token) {
-    throw new Error('Configure seu Token do Painel AGY na aba "Painel AGY" antes de executar.');
+    throw new Error('Faca login ou configure seu acesso em "Conexao e Token" antes de executar.');
   }
 
   const endpoint = `${normalizeBaseUrl(config.baseUrl)}/api/v1/chat/completions`;
@@ -323,7 +323,7 @@ async function callPainelChat(
       : rawErr.replace(/\s+/g, ' ').trim().slice(0, 300);
     throw new HttpStatusError(
       response.status,
-      `Erro Painel AGY (${response.status})${cleanErr ? `: ${cleanErr}` : ''}`
+      `Erro do servidor (${response.status})${cleanErr ? `: ${cleanErr}` : ''}`
     );
   }
 
@@ -390,12 +390,12 @@ async function callPainelChatWithRetry(
         throw err;
       }
       callbacks.onPhaseChange?.(
-        `Conexao instavel com o Painel AGY. Tentando novamente (${attempt + 1}/${maxAttempts})...`
+        `Conexao instavel com o servidor. Tentando novamente (${attempt + 1}/${maxAttempts})...`
       );
       await sleepWithAbort(attempt * 2000, callbacks.signal);
     }
   }
-  throw new Error('Falha ao conectar ao Painel AGY.');
+  throw new Error('Falha ao conectar ao servidor.');
 }
 
 function buildPayloadMessages(history: ChatMessage[]): ChatMessage[] {

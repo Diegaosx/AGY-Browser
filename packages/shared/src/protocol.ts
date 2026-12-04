@@ -104,7 +104,7 @@ export interface RuntimeSessionState {
 }
 
 export const DEFAULT_PAINEL_AGY_CONFIG: PainelAgyConfig = {
-  baseUrl: 'https://app.hubagy.com',
+  baseUrl: 'https://app.hubagy.com/',
   apiToken: '',
   selectedModel: 'gemini-4-hydrogen-medium'
 };

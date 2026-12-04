@@ -1620,7 +1620,15 @@ body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
+}
+
+.auth-onboarding-favicon {
+  width: 52px;
+  height: 52px;
+  object-fit: contain;
+  display: block;
+  margin-bottom: 4px;
 }
 
 .auth-onboarding-icon {

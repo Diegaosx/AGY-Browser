@@ -89,7 +89,7 @@
         <span>Habilidades salvas</span>
       </button>
       <button class="menu-item" data-open-view="painel" type="button">
-        <span>Conexao Painel AGY (Token)</span>
+        <span>Conexao e Token</span>
       </button>
       <button class="menu-item" data-open-view="policy" type="button">
         <span>Politicas por Dominio e Autonomia</span>
@@ -103,7 +103,7 @@
     </div>
   </aside>
 
-  <!-- Aviso bidirecional vindo do Painel AGY -->
+  <!-- Aviso bidirecional vindo do servidor -->
   <section id="cloud-notice-banner" class="approval-banner cloud-notice-banner hidden" aria-live="polite">
     <div id="cloud-notice-title" class="approval-title">Acao Necessaria no Navegador</div>
     <div id="cloud-notice-desc" class="approval-summary"></div>
@@ -129,14 +129,10 @@
   <main id="view-chat" class="main-view active">
     <div id="auth-onboarding" class="auth-onboarding hidden">
       <div class="auth-onboarding-card">
-        <img src="../icons/logo-dark.png" alt="HubAgy" class="auth-onboarding-logo" />
-        <h1 class="auth-onboarding-title">Fazer login</h1>
-        <p class="auth-onboarding-desc">
-          HubAgy conecta direto a sua conta do Painel AGY sem precisar copiar chaves.
-        </p>
+        <img src="../icons/icon-128.png" alt="" class="auth-onboarding-favicon" />
         <button id="btn-oauth-login" class="auth-primary-btn" type="button">Fazer login</button>
         <div class="auth-secondary-links">
-          <button id="btn-open-manual-token" class="auth-link-btn" type="button">Configurar servidor / token manual</button>
+          <button id="btn-open-manual-token" class="auth-link-btn" type="button">Configurar manualmente</button>
         </div>
       </div>
     </div>
@@ -156,7 +152,7 @@
           </svg>
         </div>
         <h1 class="hero-title">Ative sempre que precisar</h1>
-        <p id="hero-subtitle" class="hero-subtitle hidden">Configure seu token do Painel AGY no menu para comecar.</p>
+        <p id="hero-subtitle" class="hero-subtitle hidden">Configure seu acesso no menu para comecar.</p>
       </div>
 
       <div id="suggestion-chips" class="suggestion-chips">
@@ -313,7 +309,7 @@
   <!-- Views de Configuracao (abertas pelo menu ⋮) -->
   <section id="view-painel" class="sub-view hidden">
     <div class="card">
-      <h3>Conexao com o Painel AGY</h3>
+      <h3>Conexao da Conta</h3>
       <p class="muted">
         Conecte sua conta automaticamente pelo navegador ou gerencie manualmente sua chave de acesso.
       </p>
@@ -323,8 +319,8 @@
       </div>
       <div class="menu-divider"></div>
       <label class="field">
-        <span>URL Base do Painel AGY</span>
-        <input id="painel-url" type="text" placeholder="https://app.hubagy.com" />
+        <span>URL Base</span>
+        <input id="painel-url" type="text" placeholder="https://app.hubagy.com/" />
       </label>
       <label class="field">
         <span>Token de API do Usuario (agy_ide_live_... ou mcp_live_...)</span>
@@ -439,7 +435,7 @@
     <div class="card">
       <h3>Informar Problema Juridico</h3>
       <p class="muted">
-        Envie um relato de conteudo improprio, violacao de direitos ou incidente para a equipe de conformidade do Painel AGY.
+        Envie um relato de conteudo improprio, violacao de direitos ou incidente para a equipe de conformidade.
       </p>
       <label class="field">
         <span>Categoria</span>

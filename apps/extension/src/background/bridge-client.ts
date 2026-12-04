@@ -159,7 +159,7 @@ function openCloudSocket(cloudWsUrl: string, apiToken: string): Promise<boolean>
               finish(true);
             } else {
               cloudAuthRejected = true;
-              await setCloudState(false, msg.error || 'Token do Painel AGY recusado no tunel.');
+              await setCloudState(false, msg.error || 'Token recusado no tunel.');
               try {
                 socket.close();
               } catch {
@@ -224,7 +224,7 @@ function openCloudSocket(cloudWsUrl: string, apiToken: string): Promise<boolean>
             const notice: CloudNoticePayload = {
               level: msg.level || 'human_checkpoint',
               actionType: msg.actionType,
-              title: msg.title || 'Acao solicitada pelo Painel AGY',
+              title: msg.title || 'Acao solicitada no navegador',
               description: msg.description || 'Verifique a aba aberta no navegador para dar continuidade.',
               url: msg.url,
               tabId: msg.tabId,
@@ -254,7 +254,7 @@ function openCloudSocket(cloudWsUrl: string, apiToken: string): Promise<boolean>
         if (!settled) {
           finish(false);
         } else if (!cloudManualDisconnect && !cloudAuthRejected) {
-          await setCloudState(false, 'Reconectando ao Painel AGY...');
+          await setCloudState(false, 'Reconectando ao servidor...');
           chrome.alarms.create(CLOUD_RECONNECT_ALARM, { periodInMinutes: 0.5 });
           setTimeout(() => {
             if (!cloudWs && !cloudManualDisconnect && !cloudAuthRejected) {
@@ -308,7 +308,7 @@ export async function connectCloudTunnel(forceReconnect = false): Promise<boolea
       const wsUrl = buildCloudWsUrl(settings.painelAgy.baseUrl);
       const ok = await openCloudSocket(wsUrl, token);
       if (!ok && !cloudAuthRejected) {
-        await setCloudState(false, 'Aguardando reconexao com Painel AGY...');
+        await setCloudState(false, 'Aguardando reconexao com o servidor...');
         chrome.alarms.create(CLOUD_RECONNECT_ALARM, { periodInMinutes: 0.5 });
       }
       return ok;

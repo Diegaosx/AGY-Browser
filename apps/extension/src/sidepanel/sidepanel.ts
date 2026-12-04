@@ -114,7 +114,7 @@ async function loadSavedConversations(): Promise<void> {
 
 async function persistActiveConversation(): Promise<void> {
   if (uiItems.length === 0) return;
-  const firstUser = uiItems.find((item) => item.kind === 'user')?.text || 'Conversa HubAgy';
+  const firstUser = uiItems.find((item) => item.kind === 'user')?.text || 'Conversa';
   const title = firstUser.replace(/\s+/g, ' ').trim().slice(0, 48);
 
   const entry: SavedConversation = {
@@ -277,7 +277,7 @@ function showView(view: 'chat' | 'painel' | 'policy' | 'bridge' | 'audit' | 'det
   const firstUserTitle = uiItems.find((i) => i.kind === 'user')?.text?.replace(/\s+/g, ' ').trim().slice(0, 34) || '';
   const titles: Record<typeof view, string> = {
     chat: firstUserTitle,
-    painel: 'Conexao Painel AGY',
+    painel: 'Conexao',
     policy: 'Politicas por Dominio',
     bridge: 'Ponte MCP Hibrida',
     audit: 'Auditoria da Sessao',
@@ -577,7 +577,7 @@ function createResponseActionBar(item: UiChatItem): HTMLElement {
 
   const disclaimer = document.createElement('div');
   disclaimer.className = 'ai-disclaimer';
-  disclaimer.textContent = 'O HubAgy e uma IA e pode cometer erros.';
+  disclaimer.textContent = 'A IA pode cometer erros. Confira acoes importantes.';
 
   container.appendChild(bar);
   container.appendChild(disclaimer);
@@ -1183,12 +1183,12 @@ function renderStatus(): void {
 
   if (currentSession.cloudConnected && currentSession.bridgeConnected) {
     bridgePill.textContent = 'Chrome + MCP Conectados';
-    bridgePill.title = 'Tunel com Painel AGY e MCP local ativos';
+    bridgePill.title = 'Tunel local e nuvem ativos';
     bridgePill.className = 'status-pill status-pill-ok';
     bridgePill.classList.remove('hidden');
   } else if (currentSession.cloudConnected) {
     bridgePill.textContent = 'Chrome Conectado';
-    bridgePill.title = 'Conectado ao Painel AGY na nuvem';
+    bridgePill.title = 'Conectado na nuvem';
     bridgePill.className = 'status-pill status-pill-ok';
     bridgePill.classList.remove('hidden');
   } else if (currentSession.bridgeConnected) {
@@ -1197,8 +1197,8 @@ function renderStatus(): void {
     bridgePill.className = 'status-pill status-pill-ok';
     bridgePill.classList.remove('hidden');
   } else if (hasCloudToken) {
-    bridgePill.textContent = 'Painel Offline';
-    bridgePill.title = currentSession.cloudError || 'Reconectando ao servidor do Painel AGY...';
+    bridgePill.textContent = 'Servidor Offline';
+    bridgePill.title = currentSession.cloudError || 'Reconectando ao servidor...';
     bridgePill.className = 'status-pill status-pill-muted';
     bridgePill.classList.remove('hidden');
   } else {
@@ -1331,7 +1331,7 @@ function populateForms(): void {
   el<HTMLSelectElement>('bridge-transport').value = currentSettings.bridge.transport;
   el<HTMLInputElement>('bridge-ws-url').value = currentSettings.bridge.wsUrl;
   el<HTMLInputElement>('bridge-token').value = currentSettings.bridge.pairingToken;
-  el<HTMLInputElement>('painel-url').value = currentSettings.painelAgy.baseUrl;
+  el<HTMLInputElement>('painel-url').value = currentSettings.painelAgy.baseUrl || 'https://app.hubagy.com/';
   el<HTMLInputElement>('painel-token').value = currentSettings.painelAgy.apiToken;
   syncModelSelects(currentSettings.painelAgy.selectedModel);
 }
@@ -1629,7 +1629,7 @@ function bindEvents(): void {
     closeResponseMenu();
     if (!item?.text) return;
     await navigator.clipboard.writeText(item.text).catch(() => {});
-    const subject = encodeURIComponent((item.promptText || 'Rascunho HubAgy').slice(0, 80));
+    const subject = encodeURIComponent((item.promptText || 'Rascunho').slice(0, 80));
     const body = encodeURIComponent(item.text.slice(0, 1800));
     await chrome.tabs.create({
       url: `https://mail.google.com/mail/?view=cm&fs=1&su=${subject}&body=${body}`,
@@ -1689,8 +1689,8 @@ function bindEvents(): void {
     });
 
     feedback.textContent = result.synced
-      ? `Relato enviado ao Painel AGY. Protocolo: ${result.protocolId}`
-      : `Relato registrado localmente (Protocolo: ${result.protocolId}). Conecte/atualize o Painel AGY para sincronizar com o admin.`;
+      ? `Relato enviado. Protocolo: ${result.protocolId}`
+      : `Relato registrado localmente (Protocolo: ${result.protocolId}). Conecte sua conta para sincronizar.`;
   });
 
   document.querySelectorAll<HTMLButtonElement>('[data-open-view]').forEach((btn) => {
@@ -2020,7 +2020,7 @@ function bindEvents(): void {
     const feedback = el<HTMLDivElement>('painel-feedback');
     const baseUrl = el<HTMLInputElement>('painel-url').value.trim();
     const apiToken = el<HTMLInputElement>('painel-token').value.trim();
-    feedback.textContent = 'Conectando ao Painel AGY...';
+    feedback.textContent = 'Conectando...';
     try {
       const remoteModels = await fetchPainelModels(baseUrl, apiToken);
       const merged = new Map<string, string>();
