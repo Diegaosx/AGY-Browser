@@ -533,7 +533,8 @@ function createResponseActionBar(item: UiChatItem): HTMLElement {
   btnCopy.appendChild(makeSvgIcon(copySvg));
   btnCopy.addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText(item.text || '');
+      const cleanCopy = (item.text || '').replace(/<(?:suggestions|weather_card|kpi_card)>[\s\S]*?<\/(?:suggestions|weather_card|kpi_card)>/gi, '').trim();
+      await navigator.clipboard.writeText(cleanCopy);
       btnCopy.classList.add('active-copied');
       btnCopy.innerHTML = '';
       btnCopy.appendChild(makeSvgIcon(checkSvg));
@@ -1490,7 +1491,7 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
   updateSendButtonState();
   await sendBg({ type: 'SET_AGENT_RUNNING', running: true }).catch(() => {});
 
-  const activity = createLiveActivityIndicator('Conectando ao Antigravity...');
+  const activity = createLiveActivityIndicator('Conectando ao motor...');
   let activeToolIndex = -1;
   let activeToolCard: ReturnType<typeof renderToolCardElement> | null = null;
 

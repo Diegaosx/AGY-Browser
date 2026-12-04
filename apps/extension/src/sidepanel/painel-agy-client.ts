@@ -413,14 +413,14 @@ function buildPayloadMessages(history: ChatMessage[]): ChatMessage[] {
     }
   });
 
-  const keepFullSet = new Set(toolResultIndices.slice(-2));
+  const keepFullSet = new Set(toolResultIndices.slice(-4));
   return filtered.map((m, idx) => {
     const text = extractMessageText(m.content);
     if (m.role === 'user' && text.startsWith('<tool_result') && !keepFullSet.has(idx)) {
       const firstLine = text.split('\n')[0] || '<tool_result>';
       return {
         role: m.role,
-        content: `${firstLine}\n[observacao anterior compactada para agilidade]\n</tool_result>`
+        content: `${firstLine}\n[saida antiga omitida; use screenshot ou read_page se precisar rever a tela atual]\n</tool_result>`
       };
     }
     // Envia apenas a imagem mais recente ao backend para nao duplicar payload em turnos seguintes.
@@ -556,7 +556,7 @@ export async function runPainelAgyAgentLoop(
       }
 
       callbacks.onPhaseChange?.(
-        step === 0 ? 'Pensando com o Antigravity...' : `Analisando resultado e proximo passo (${step + 1}/${maxSteps})...`
+        step === 0 ? 'Analisando solicitacao...' : `Executando proximo passo (${step + 1}/${maxSteps})...`
       );
 
       let assistantText = '';
