@@ -1215,13 +1215,20 @@ const MODE_ICON_CONFIG: Record<AutonomyMode, { cls: string; tip: string; svg: st
 
 function renderStatus(): void {
   const bridgePill = el<HTMLButtonElement>('bridge-pill');
+  const primaryPill = el<HTMLButtonElement>('primary-pill');
   const hasCloudToken = Boolean((currentSettings.painelAgy?.apiToken || '').trim());
+  const localDeviceId = currentSettings.painelAgy?.deviceId || currentSession.deviceId || '';
+  const localAlias = currentSettings.painelAgy?.deviceAlias || currentSession.deviceAlias || 'Este navegador';
+  const primaryId = currentSession.primaryDeviceId || null;
+  const primaryAlias = currentSession.primaryDeviceAlias || null;
+  const isThisPrimary = Boolean(localDeviceId && primaryId && localDeviceId === primaryId);
+  const deviceLabel = isThisPrimary ? `${localAlias} • Principal` : localAlias;
 
   if (currentSession.cloudConnected && currentSession.bridgeConnected) {
-    setStatusButtonVisual(bridgePill, 'status-pill-ok', 'Chrome + MCP Conectados: nuvem e ponte local ativos', ICON_CLOUD_AND_MCP);
+    setStatusButtonVisual(bridgePill, 'status-pill-ok', `Chrome + MCP Conectados (${deviceLabel})`, ICON_CLOUD_AND_MCP);
     bridgePill.classList.remove('hidden');
   } else if (currentSession.cloudConnected) {
-    setStatusButtonVisual(bridgePill, 'status-pill-ok', 'Chrome Conectado: online e pronto para uso', ICON_CLOUD_CONNECTED);
+    setStatusButtonVisual(bridgePill, 'status-pill-ok', `Chrome Conectado (${deviceLabel})`, ICON_CLOUD_CONNECTED);
     bridgePill.classList.remove('hidden');
   } else if (currentSession.bridgeConnected) {
     const mcpLabel = currentSession.bridgeTransport === 'native' ? 'MCP Native: ponte local ativa' : 'MCP Ativo: ponte local conectada';
@@ -1233,6 +1240,30 @@ function renderStatus(): void {
     bridgePill.classList.remove('hidden');
   } else {
     bridgePill.classList.add('hidden');
+  }
+
+  if (isThisPrimary && hasCloudToken) {
+    primaryPill.dataset.tooltip = `Navegador principal ativo (${localAlias})`;
+    primaryPill.setAttribute('aria-label', primaryPill.dataset.tooltip);
+    primaryPill.classList.remove('hidden');
+  } else {
+    primaryPill.classList.add('hidden');
+  }
+
+  const primaryStatusEl = document.getElementById('primary-browser-status');
+  const primaryToggleBtn = document.getElementById('btn-toggle-primary-browser') as HTMLButtonElement | null;
+  if (primaryStatusEl && primaryToggleBtn) {
+    if (isThisPrimary) {
+      primaryStatusEl.textContent = `Ativo: ${localAlias} e o navegador principal`;
+      primaryToggleBtn.textContent = 'Remover principal';
+    } else if (primaryId) {
+      primaryStatusEl.textContent = `Principal atual: ${primaryAlias || 'Outro navegador'}`;
+      primaryToggleBtn.textContent = 'Definir este como principal';
+    } else {
+      primaryStatusEl.textContent = 'Nenhum principal definido (automatico/seletor)';
+      primaryToggleBtn.textContent = 'Definir este como principal';
+    }
+    primaryToggleBtn.disabled = !hasCloudToken;
   }
 
   const modeCfg = MODE_ICON_CONFIG[currentSettings.policy.mode] || MODE_ICON_CONFIG.assisted;
@@ -1357,6 +1388,7 @@ function populateForms(): void {
   el<HTMLSelectElement>('bridge-transport').value = currentSettings.bridge.transport;
   el<HTMLInputElement>('bridge-ws-url').value = currentSettings.bridge.wsUrl;
   el<HTMLInputElement>('bridge-token').value = currentSettings.bridge.pairingToken;
+  el<HTMLInputElement>('painel-device-alias').value = currentSettings.painelAgy.deviceAlias || '';
   el<HTMLInputElement>('painel-url').value = currentSettings.painelAgy.baseUrl || 'https://app.hubagy.com/';
   el<HTMLInputElement>('painel-token').value = currentSettings.painelAgy.apiToken;
   syncModelSelects(currentSettings.painelAgy.selectedModel);
@@ -1620,7 +1652,7 @@ function bindEvents(): void {
     statusTooltip.classList.add('hidden');
     pinnedTooltipTarget = null;
   };
-  for (const id of ['mode-pill', 'bridge-pill', 'security-pill']) {
+  for (const id of ['mode-pill', 'bridge-pill', 'primary-pill', 'security-pill']) {
     const btn = el<HTMLButtonElement>(id);
     btn.addEventListener('mouseenter', () => {
       if (!pinnedTooltipTarget) showStatusTooltip(btn);
@@ -2073,19 +2105,50 @@ function bindEvents(): void {
 
   el<HTMLButtonElement>('btn-save-painel').addEventListener('click', async () => {
     const selected = el<HTMLSelectElement>('painel-model').value;
+    const deviceAlias = el<HTMLInputElement>('painel-device-alias').value.trim();
     currentSettings = await sendBg<ExtensionSettings>({
       type: 'SAVE_SETTINGS',
       payload: {
         painelAgy: {
           baseUrl: el<HTMLInputElement>('painel-url').value.trim(),
           apiToken: el<HTMLInputElement>('painel-token').value.trim(),
-          selectedModel: selected
+          selectedModel: selected,
+          deviceAlias
         }
       }
     });
+    populateForms();
     syncModelSelects(selected);
     syncHeroVsFeed();
-    el<HTMLDivElement>('painel-feedback').textContent = 'Credenciais salvas com sucesso.';
+    renderStatus();
+    el<HTMLDivElement>('painel-feedback').textContent = 'Configuracoes salvas com sucesso.';
+  });
+
+  el<HTMLButtonElement>('btn-toggle-primary-browser').addEventListener('click', async () => {
+    const feedback = el<HTMLDivElement>('painel-feedback');
+    const localDeviceId = currentSettings.painelAgy?.deviceId || currentSession.deviceId || '';
+    const isCurrentlyPrimary = Boolean(localDeviceId && currentSession.primaryDeviceId === localDeviceId);
+    const deviceAlias = el<HTMLInputElement>('painel-device-alias').value.trim() || currentSettings.painelAgy?.deviceAlias || '';
+    const toggleBtn = el<HTMLButtonElement>('btn-toggle-primary-browser');
+    toggleBtn.disabled = true;
+    try {
+      const res = await sendBg<{ settings: ExtensionSettings; session: RuntimeSessionState }>({
+        type: 'SET_PRIMARY_BROWSER',
+        clear: isCurrentlyPrimary,
+        deviceAlias
+      });
+      currentSettings = res.settings;
+      currentSession = res.session;
+      populateForms();
+      renderStatus();
+      feedback.textContent = isCurrentlyPrimary
+        ? 'Navegador principal removido (modo automatico).'
+        : `"${currentSettings.painelAgy.deviceAlias || 'Este navegador'}" definido como navegador principal.`;
+    } catch (err) {
+      feedback.textContent = err instanceof Error ? err.message : String(err);
+    } finally {
+      toggleBtn.disabled = false;
+    }
   });
 
   el<HTMLButtonElement>('btn-test-painel').addEventListener('click', async () => {

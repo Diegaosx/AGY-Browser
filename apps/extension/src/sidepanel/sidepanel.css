@@ -115,6 +115,37 @@ body {
   border-color: #ceead6;
 }
 
+.status-icon-btn.status-pill-primary {
+  background: #fef3c7;
+  color: #b45309;
+  border-color: #fde68a;
+}
+
+.primary-browser-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.primary-browser-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.primary-browser-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
 .status-tooltip {
   position: fixed;
   z-index: 250;

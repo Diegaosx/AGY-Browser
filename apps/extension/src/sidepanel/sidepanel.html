@@ -17,6 +17,11 @@
       <span id="topbar-title" class="topbar-title hidden"></span>
       <button id="mode-pill" class="status-icon-btn status-pill-assisted" type="button" aria-label="Modo Assistido" data-tooltip="Modo Assistido: solicita aprovacao fora dos sites permitidos"></button>
       <button id="bridge-pill" class="status-icon-btn status-pill-muted hidden" type="button" aria-label="Status da conexao" data-tooltip="Conectando..."></button>
+      <button id="primary-pill" class="status-icon-btn status-pill-primary hidden" type="button" aria-label="Navegador principal" data-tooltip="Este navegador e o principal">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
+          <path d="M12 2l2.9 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l7.1-1.01L12 2z" />
+        </svg>
+      </button>
       <button id="security-pill" class="status-icon-btn status-pill-ok" type="button" aria-label="Aviso de seguranca" data-tooltip="Por seguranca: nao faz login, descarta senhas na hora e bloqueia bancos e exclusoes.">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
@@ -318,6 +323,18 @@
       <div class="row-actions">
         <button id="btn-oauth-reconnect" class="btn btn-primary btn-sm" type="button">Conectar / Trocar Conta</button>
         <button id="btn-disconnect-painel" class="btn btn-danger btn-sm" type="button">Desconectar</button>
+      </div>
+      <div class="menu-divider"></div>
+      <label class="field">
+        <span>Apelido deste navegador</span>
+        <input id="painel-device-alias" type="text" maxlength="60" placeholder="ex: Chrome Escritorio" />
+      </label>
+      <div class="primary-browser-box">
+        <div class="primary-browser-info">
+          <span class="primary-browser-title">Navegador principal</span>
+          <span id="primary-browser-status" class="muted">Nenhum navegador definido como principal</span>
+        </div>
+        <button id="btn-toggle-primary-browser" class="btn btn-secondary btn-sm" type="button">Tornar principal</button>
       </div>
       <div class="menu-divider"></div>
       <label class="field">

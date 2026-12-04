@@ -25,12 +25,27 @@ export interface ExtensionNoticePayload {
 
 export interface RpcRequest {
   id: string;
-  type: 'tool_call' | 'ping' | 'pong' | 'handshake' | 'focus_tab' | 'resolve_approval' | 'cloud_notice';
+  type:
+    | 'tool_call'
+    | 'ping'
+    | 'pong'
+    | 'handshake'
+    | 'focus_tab'
+    | 'resolve_approval'
+    | 'cloud_notice'
+    | 'device_update'
+    | 'device_preference_updated';
   tool?: string;
   args?: Record<string, unknown>;
   token?: string;
   clientName?: string;
   version?: string;
+  deviceId?: string;
+  deviceAlias?: string;
+  setPrimary?: boolean;
+  clearPrimary?: boolean;
+  primaryDeviceId?: string | null;
+  primaryDeviceAlias?: string | null;
   tabId?: number;
   url?: string;
   approvalId?: string;
@@ -74,6 +89,8 @@ export interface PainelAgyConfig {
   baseUrl: string;
   apiToken: string;
   selectedModel: string;
+  deviceId?: string;
+  deviceAlias?: string;
 }
 
 export interface BridgeConfig {
@@ -96,6 +113,10 @@ export interface RuntimeSessionState {
   lastBridgeError?: string;
   cloudConnected?: boolean;
   cloudError?: string;
+  deviceId?: string;
+  deviceAlias?: string;
+  primaryDeviceId?: string | null;
+  primaryDeviceAlias?: string | null;
   agentRunning: boolean;
   pendingApproval: PendingApproval | null;
   cloudNotice?: CloudNoticePayload | null;
@@ -106,7 +127,9 @@ export interface RuntimeSessionState {
 export const DEFAULT_PAINEL_AGY_CONFIG: PainelAgyConfig = {
   baseUrl: 'https://app.hubagy.com/',
   apiToken: '',
-  selectedModel: 'gemini-4-hydrogen-medium'
+  selectedModel: 'gemini-4-hydrogen-medium',
+  deviceId: '',
+  deviceAlias: ''
 };
 
 export const DEFAULT_BRIDGE_CONFIG: BridgeConfig = {

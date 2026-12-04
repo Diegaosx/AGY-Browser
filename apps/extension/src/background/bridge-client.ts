@@ -89,12 +89,17 @@ function stopCloudHeartbeat(): void {
   }
 }
 
-function openCloudSocket(cloudWsUrl: string, apiToken: string): Promise<boolean> {
+function openCloudSocket(
+  cloudWsUrl: string,
+  apiToken: string,
+  deviceId = '',
+  deviceAlias = ''
+): Promise<boolean> {
   return new Promise((resolve) => {
     try {
       const socket = new WebSocket(cloudWsUrl);
       let settled = false;
-      const version = chrome.runtime.getManifest().version || '0.5.8';
+      const version = chrome.runtime.getManifest().version || '0.6.12';
 
       const finish = (ok: boolean) => {
         if (settled) return;
@@ -118,6 +123,8 @@ function openCloudSocket(cloudWsUrl: string, apiToken: string): Promise<boolean>
           type: 'handshake',
           token: apiToken,
           clientName: 'agy-browser-extension',
+          deviceId: deviceId || undefined,
+          deviceAlias: deviceAlias || undefined,
           version
         };
         socket.send(JSON.stringify(handshake));
@@ -128,6 +135,8 @@ function openCloudSocket(cloudWsUrl: string, apiToken: string): Promise<boolean>
           const msg = JSON.parse(String(event.data)) as RpcRequest & {
             ok?: boolean;
             error?: string;
+            primaryDeviceId?: string | null;
+            primaryDeviceAlias?: string | null;
           };
           if (!msg || !msg.type) return;
 
@@ -144,7 +153,15 @@ function openCloudSocket(cloudWsUrl: string, apiToken: string): Promise<boolean>
                   }
                 }
               });
-              await setCloudState(true, undefined);
+              const nextSess = await updateSessionState({
+                cloudConnected: true,
+                cloudError: undefined,
+                deviceId: deviceId || undefined,
+                deviceAlias: deviceAlias || undefined,
+                primaryDeviceId: msg.primaryDeviceId ?? null,
+                primaryDeviceAlias: msg.primaryDeviceAlias ?? null
+              });
+              notifySidePanelSession(nextSess);
               stopCloudHeartbeat();
               cloudHeartbeatTimer = setInterval(() => {
                 if (cloudWs && cloudWs.readyState === WebSocket.OPEN) {
@@ -217,6 +234,15 @@ function openCloudSocket(cloudWsUrl: string, apiToken: string): Promise<boolean>
 
           if (msg.type === 'resolve_approval' && msg.approvalId && msg.decision) {
             resolvePendingApproval(msg.approvalId, msg.decision);
+            return;
+          }
+
+          if (msg.type === 'device_preference_updated') {
+            const next = await updateSessionState({
+              primaryDeviceId: msg.primaryDeviceId ?? null,
+              primaryDeviceAlias: msg.primaryDeviceAlias ?? null
+            });
+            notifySidePanelSession(next);
             return;
           }
 
@@ -306,7 +332,12 @@ export async function connectCloudTunnel(forceReconnect = false): Promise<boolea
 
     try {
       const wsUrl = buildCloudWsUrl(settings.painelAgy.baseUrl);
-      const ok = await openCloudSocket(wsUrl, token);
+      const ok = await openCloudSocket(
+        wsUrl,
+        token,
+        settings.painelAgy.deviceId || '',
+        settings.painelAgy.deviceAlias || ''
+      );
       if (!ok && !cloudAuthRejected) {
         await setCloudState(false, 'Aguardando reconexao com o servidor...');
         chrome.alarms.create(CLOUD_RECONNECT_ALARM, { periodInMinutes: 0.5 });
@@ -322,6 +353,29 @@ export async function connectCloudTunnel(forceReconnect = false): Promise<boolea
   });
 
   return cloudConnectingPromise;
+}
+
+export function sendCloudDeviceUpdate(opts: {
+  deviceId?: string;
+  deviceAlias?: string;
+  setPrimary?: boolean;
+  clearPrimary?: boolean;
+}): boolean {
+  if (!cloudWs || cloudWs.readyState !== WebSocket.OPEN) return false;
+  try {
+    const payload: RpcRequest = {
+      id: crypto.randomUUID(),
+      type: 'device_update',
+      deviceId: opts.deviceId,
+      deviceAlias: opts.deviceAlias,
+      setPrimary: opts.setPrimary,
+      clearPrimary: opts.clearPrimary
+    };
+    cloudWs.send(JSON.stringify(payload));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function disconnectCloudTunnel(): Promise<void> {

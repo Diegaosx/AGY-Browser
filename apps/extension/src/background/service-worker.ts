@@ -11,7 +11,8 @@ import {
   connectCloudTunnel,
   disconnectBridge,
   isCloudReconnectAlarm,
-  isReconnectAlarm
+  isReconnectAlarm,
+  sendCloudDeviceUpdate
 } from './bridge-client.js';
 import { detachDebugger, markDebuggerDetached } from './cdp-manager.js';
 import { getSessionState, getSettings, saveSettings, updateSessionState } from './storage.js';
@@ -105,9 +106,90 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       case 'SAVE_SETTINGS': {
         const next = await saveSettings(message.payload as Partial<ExtensionSettings>);
         if (message.payload?.painelAgy) {
-          await connectCloudTunnel(true);
+          const prevSession = await getSessionState();
+          const tokenOrUrlChanged =
+            message.payload.painelAgy.apiToken !== undefined ||
+            message.payload.painelAgy.baseUrl !== undefined;
+          if (tokenOrUrlChanged || !prevSession.cloudConnected) {
+            await connectCloudTunnel(true);
+          } else if (message.payload.painelAgy.deviceAlias !== undefined) {
+            sendCloudDeviceUpdate({
+              deviceId: next.painelAgy.deviceId,
+              deviceAlias: next.painelAgy.deviceAlias
+            });
+            await updateSessionState({ deviceAlias: next.painelAgy.deviceAlias });
+          }
         }
         sendResponse({ ok: true, data: next });
+        break;
+      }
+
+      case 'SET_PRIMARY_BROWSER': {
+        const cur = await getSettings();
+        const clear = Boolean(message.clear);
+        const aliasInput =
+          typeof message.deviceAlias === 'string' && message.deviceAlias.trim()
+            ? message.deviceAlias.trim().slice(0, 60)
+            : cur.painelAgy.deviceAlias || '';
+        const updatedSettings =
+          aliasInput && aliasInput !== cur.painelAgy.deviceAlias
+            ? await saveSettings({
+                painelAgy: { ...cur.painelAgy, deviceAlias: aliasInput }
+              })
+            : cur;
+
+        const targetDeviceId = clear ? null : updatedSettings.painelAgy.deviceId || null;
+        const targetAlias = clear ? null : updatedSettings.painelAgy.deviceAlias || null;
+        const cleanBaseUrl = (updatedSettings.painelAgy.baseUrl || CLIENT_PAINEL_ORIGIN)
+          .trim()
+          .replace(/\/+$/, '');
+        const token = (updatedSettings.painelAgy.apiToken || '').trim();
+
+        let confirmedPrimaryId: string | null = targetDeviceId;
+        let confirmedPrimaryAlias: string | null = targetAlias;
+
+        if (token) {
+          const resp = await fetch(`${cleanBaseUrl}/api/v1/extension/primary`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+              'x-api-key': token
+            },
+            body: JSON.stringify({
+              deviceId: updatedSettings.painelAgy.deviceId,
+              deviceAlias: updatedSettings.painelAgy.deviceAlias,
+              clear
+            })
+          });
+          const data = (await resp.json().catch(() => ({}))) as {
+            ok?: boolean;
+            error?: string;
+            primaryDeviceId?: string | null;
+            primaryDeviceAlias?: string | null;
+          };
+          if (!resp.ok || data.ok === false) {
+            throw new Error(data.error || `Falha ao definir navegador principal (${resp.status}).`);
+          }
+          confirmedPrimaryId = data.primaryDeviceId ?? targetDeviceId;
+          confirmedPrimaryAlias = data.primaryDeviceAlias ?? targetAlias;
+        } else {
+          sendCloudDeviceUpdate({
+            deviceId: updatedSettings.painelAgy.deviceId,
+            deviceAlias: updatedSettings.painelAgy.deviceAlias,
+            setPrimary: !clear,
+            clearPrimary: clear
+          });
+        }
+
+        const nextSession = await updateSessionState({
+          deviceId: updatedSettings.painelAgy.deviceId,
+          deviceAlias: updatedSettings.painelAgy.deviceAlias,
+          primaryDeviceId: confirmedPrimaryId,
+          primaryDeviceAlias: confirmedPrimaryAlias
+        });
+        chrome.runtime.sendMessage({ type: 'SESSION_UPDATED', payload: nextSession }).catch(() => {});
+        sendResponse({ ok: true, data: { settings: updatedSettings, session: nextSession } });
         break;
       }
 
