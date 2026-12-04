@@ -209,7 +209,7 @@ function buildKpiCard(data: {
   return card;
 }
 
-function buildSuggestionsRow(
+export function buildSuggestionsRow(
   items: string[],
   onSuggestionClick?: (prompt: string) => void
 ): HTMLElement {
@@ -406,9 +406,29 @@ function renderStandardMarkdown(markdown: string): HTMLElement {
   return container;
 }
 
+export function extractSuggestionsFromMarkdown(rawText: string): {
+  bodyText: string;
+  suggestions: string[];
+} {
+  let suggestions: string[] = [];
+  const bodyText = rawText.replace(/<suggestions>\s*([\s\S]*?)\s*<\/suggestions>/gi, (_m, jsonStr: string) => {
+    try {
+      const parsed = JSON.parse(jsonStr);
+      if (Array.isArray(parsed)) {
+        suggestions = parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
+      }
+    } catch {
+      // ignora JSON malformado
+    }
+    return '';
+  });
+  return { bodyText: bodyText.trim(), suggestions };
+}
+
 export function renderMarkdownToElement(
   rawText: string,
-  onSuggestionClick?: (prompt: string) => void
+  onSuggestionClick?: (prompt: string) => void,
+  options?: { omitSuggestions?: boolean }
 ): HTMLElement {
   const wrapper = document.createElement('div');
   wrapper.className = 'md-rich-root';
@@ -442,25 +462,12 @@ export function renderMarkdownToElement(
     return '';
   });
 
-  let suggestions: string[] = [];
-  text = text.replace(/<suggestions>\s*([\s\S]*?)\s*<\/suggestions>/gi, (_m, jsonStr: string) => {
-    try {
-      const parsed = JSON.parse(jsonStr);
-      if (Array.isArray(parsed)) {
-        suggestions = parsed.filter((x): x is string => typeof x === 'string');
-      }
-    } catch {
-      // ignora JSON malformado
-    }
-    return '';
-  });
-
-  const bodyText = text.trim();
+  const { bodyText, suggestions } = extractSuggestionsFromMarkdown(text);
   if (bodyText) {
     wrapper.appendChild(renderStandardMarkdown(bodyText));
   }
 
-  if (suggestions.length > 0) {
+  if (!options?.omitSuggestions && suggestions.length > 0) {
     wrapper.appendChild(buildSuggestionsRow(suggestions, onSuggestionClick));
   }
 

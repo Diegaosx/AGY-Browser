@@ -19,7 +19,11 @@ import {
   type ChatMessage,
   type ResponseMeta
 } from './painel-agy-client.js';
-import { renderMarkdownToElement } from './markdown.js';
+import {
+  buildSuggestionsRow,
+  extractSuggestionsFromMarkdown,
+  renderMarkdownToElement
+} from './markdown.js';
 
 interface ComposerAttachment {
   id: string;
@@ -91,6 +95,7 @@ let savedSkills: SavedSkill[] = [];
 let editingSkillId: string | null = null;
 let activeMenuResponseItem: UiChatItem | null = null;
 let activeLegalContextItem: UiChatItem | null = null;
+const assistantActionWrappers = new WeakMap<UiChatItem, HTMLElement>();
 
 function el<T extends Element = HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -322,7 +327,48 @@ function syncHeroVsFeed(): void {
     composerWrap.classList.toggle('hidden', !hasToken);
   }
   el<HTMLParagraphElement>('hero-subtitle').classList.toggle('hidden', hasToken);
+  syncChatBottomDock(false);
   updateTopbarChatControls();
+}
+
+function syncChatBottomDock(scrollToBottom = false): void {
+  const dock = el<HTMLDivElement>('chat-bottom-dock');
+  const feed = el<HTMLDivElement>('chat-feed');
+  const hasToken = Boolean(currentSettings.painelAgy.apiToken.trim());
+  const lastItem = uiItems.length > 0 ? uiItems[uiItems.length - 1] : null;
+  const dockedItem = hasToken && lastItem?.kind === 'assistant' ? lastItem : null;
+
+  for (const item of uiItems) {
+    if (item.kind !== 'assistant') continue;
+    const inlineBar = assistantActionWrappers.get(item);
+    if (inlineBar) {
+      inlineBar.classList.toggle('hidden', item === dockedItem);
+    }
+  }
+
+  dock.innerHTML = '';
+  if (!dockedItem) {
+    dock.classList.add('hidden');
+    return;
+  }
+
+  const { suggestions } = extractSuggestionsFromMarkdown(dockedItem.text || '');
+  if (suggestions.length > 0) {
+    dock.appendChild(
+      buildSuggestionsRow(suggestions, (suggestion) => {
+        void handleSendPrompt(suggestion);
+      })
+    );
+  }
+  dock.appendChild(createResponseActionBar(dockedItem, true));
+  dock.classList.remove('hidden');
+
+  if (scrollToBottom) {
+    feed.scrollTop = feed.scrollHeight;
+    requestAnimationFrame(() => {
+      feed.scrollTop = feed.scrollHeight;
+    });
+  }
 }
 
 function updateSendButtonState(): void {
@@ -447,6 +493,7 @@ function rebuildFeedFromItems(): void {
     }
   }
   syncHeroVsFeed();
+  syncChatBottomDock(true);
 }
 
 async function regenerateResponseFromItem(item: UiChatItem): Promise<void> {
@@ -471,7 +518,7 @@ async function regenerateResponseFromItem(item: UiChatItem): Promise<void> {
   await handleSendPrompt(item.promptText);
 }
 
-function createResponseActionBar(item: UiChatItem): HTMLElement {
+function createResponseActionBar(item: UiChatItem, includeDisclaimer = true): HTMLElement {
   const container = document.createElement('div');
   container.className = 'msg-assistant-wrap';
 
@@ -576,12 +623,13 @@ function createResponseActionBar(item: UiChatItem): HTMLElement {
     bar.appendChild(sourcesBtn);
   }
 
-  const disclaimer = document.createElement('div');
-  disclaimer.className = 'ai-disclaimer';
-  disclaimer.textContent = 'A IA pode cometer erros. Confira acoes importantes.';
-
   container.appendChild(bar);
-  container.appendChild(disclaimer);
+  if (includeDisclaimer) {
+    const disclaimer = document.createElement('div');
+    disclaimer.className = 'ai-disclaimer';
+    disclaimer.textContent = 'A IA pode cometer erros. Confira acoes importantes.';
+    container.appendChild(disclaimer);
+  }
   return container;
 }
 
@@ -738,19 +786,27 @@ function appendChatMessage(
     div.className = `msg msg-${kind}${isError ? ' err' : ''}`;
     if (kind === 'assistant') {
       div.appendChild(
-        renderMarkdownToElement(text, (suggestion) => {
-          void handleSendPrompt(suggestion);
-        })
+        renderMarkdownToElement(
+          text,
+          (suggestion) => {
+            void handleSendPrompt(suggestion);
+          },
+          { omitSuggestions: true }
+        )
       );
-      if (item.meta || existingItem) {
-        div.appendChild(createResponseActionBar(item));
-      }
+      const inlineBar = createResponseActionBar(item, false);
+      assistantActionWrappers.set(item, inlineBar);
+      div.appendChild(inlineBar);
     } else {
       div.textContent = text;
     }
     feed.appendChild(div);
   }
-  feed.scrollTop = feed.scrollHeight;
+  if (record) {
+    syncChatBottomDock(true);
+  } else {
+    feed.scrollTop = feed.scrollHeight;
+  }
   return item;
 }
 
@@ -946,7 +1002,7 @@ function createLiveActivityIndicator(initialText: string) {
     setPreview(markdown: string) {
       previewEl.classList.remove('hidden');
       previewEl.innerHTML = '';
-      previewEl.appendChild(renderMarkdownToElement(markdown));
+      previewEl.appendChild(renderMarkdownToElement(markdown, undefined, { omitSuggestions: true }));
       feed.appendChild(box);
       feed.scrollTop = feed.scrollHeight;
     },
@@ -1580,6 +1636,7 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
         },
         onToolStart: (tool, args) => {
           uiItems.push({ kind: 'tool', tool, args });
+          syncChatBottomDock(false);
           activeToolIndex = uiItems.length - 1;
           activeToolCard = renderToolCardElement(tool, args);
         },
