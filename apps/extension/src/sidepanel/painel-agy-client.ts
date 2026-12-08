@@ -12,7 +12,8 @@ export const BUILTIN_PAINEL_MODELS: PainelModel[] = [
   { id: 'gemini-4-hydrogen-medium', label: 'Hydrogen Medium', is_default: true },
   { id: 'gemini-4-hydrogen-high', label: 'Hydrogen High' },
   { id: 'gemini-4-hydrogen-xhigh', label: 'Hydrogen Extra High' },
-  { id: 'claude-opus-5.5', label: 'Opus 5.5' }
+  { id: 'claude-opus-5.5', label: 'Opus 5.5' },
+  { id: 'muse-ember-1.1', label: 'Muse Ember 1.1 (Beta)' }
 ];
 
 export type ChatMessageContentPart =
