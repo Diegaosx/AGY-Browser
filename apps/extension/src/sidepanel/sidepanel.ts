@@ -1426,16 +1426,18 @@ function renderAudit(entries: AuditEntry[]): void {
   }
 }
 
-function syncModelSelects(selectedModel: string): void {
+function syncModelSelects(_selectedModel: string): void {
+  const defaultModelId = BUILTIN_PAINEL_MODELS[0]?.id || 'gemini-4-hydrogen-low';
   for (const id of ['inline-model-select', 'painel-model']) {
     const select = el<HTMLSelectElement>(id);
-    if (selectedModel && !Array.from(select.options).some((o) => o.value === selectedModel)) {
+    select.innerHTML = '';
+    for (const m of BUILTIN_PAINEL_MODELS) {
       const opt = document.createElement('option');
-      opt.value = selectedModel;
-      opt.textContent = selectedModel;
+      opt.value = m.id;
+      opt.textContent = m.label || m.id;
       select.appendChild(opt);
     }
-    select.value = selectedModel;
+    select.value = defaultModelId;
   }
 }
 
@@ -2214,31 +2216,9 @@ function bindEvents(): void {
     const apiToken = el<HTMLInputElement>('painel-token').value.trim();
     feedback.textContent = 'Conectando...';
     try {
-      const remoteModels = await fetchPainelModels(baseUrl, apiToken);
-      const merged = new Map<string, string>();
-      for (const m of BUILTIN_PAINEL_MODELS) {
-        merged.set(m.id, m.label || m.id);
-      }
-      for (const m of remoteModels) {
-        if (m.id && !m.id.includes('3.8') && !merged.has(m.id)) {
-          merged.set(m.id, m.label || m.id);
-        }
-      }
-
-      for (const id of ['painel-model', 'inline-model-select']) {
-        const select = el<HTMLSelectElement>(id);
-        const prev = select.value;
-        select.innerHTML = '';
-        for (const [modelId, label] of merged.entries()) {
-          const opt = document.createElement('option');
-          opt.value = modelId;
-          opt.textContent = label;
-          select.appendChild(opt);
-        }
-        if (prev && merged.has(prev)) select.value = prev;
-      }
-
-      feedback.textContent = `Conexao OK. ${merged.size} modelos disponiveis.`;
+      await fetchPainelModels(baseUrl, apiToken);
+      syncModelSelects(BUILTIN_PAINEL_MODELS[0]?.id || 'gemini-4-hydrogen-low');
+      feedback.textContent = `Conexao OK. Modelo ativo: ${BUILTIN_PAINEL_MODELS[0]?.label || 'Hydrogen'}.`;
     } catch (err) {
       feedback.textContent = err instanceof Error ? err.message : String(err);
     }

@@ -8,14 +8,7 @@ export interface PainelModel {
 }
 
 export const BUILTIN_PAINEL_MODELS: PainelModel[] = [
-  { id: 'gemini-4-hydrogen-low', label: 'Hydrogen Low' },
-  { id: 'gemini-4-hydrogen-medium', label: 'Hydrogen Medium', is_default: true },
-  { id: 'gemini-4-hydrogen-high', label: 'Hydrogen High' },
-  { id: 'gemini-4-hydrogen-xhigh', label: 'Hydrogen Extra High' },
-  { id: 'claude-opus-5.5', label: 'Opus 5.5 (Beta)' },
-  { id: 'muse-ember-1.1', label: 'Muse Ember 1.1 (Beta)' },
-  { id: 'deepseek-v4.1-flash-free', label: 'DeepSeek V4.1 Flash (ALT)' },
-  { id: 'muse-ember-1.1-free', label: 'Muse Ember 1.1 (ALT)' }
+  { id: 'gemini-4-hydrogen-low', label: 'Hydrogen', is_default: true }
 ];
 
 export type ChatMessageContentPart =
@@ -66,7 +59,7 @@ export interface AgentStepCallbacks {
 
 export function getModelDisplayName(modelId: string): string {
   const found = BUILTIN_PAINEL_MODELS.find((m) => m.id === modelId);
-  return found?.label || modelId || 'Hydrogen Medium';
+  return found?.label || 'Hydrogen';
 }
 
 export function normalizeBaseUrl(rawUrl: string): string {
@@ -312,7 +305,7 @@ async function callPainelChat(
       Authorization: `Bearer ${token}`
     },
     body: JSON.stringify({
-      model: config.selectedModel || 'gemini-4-hydrogen-medium',
+      model: 'gemini-4-hydrogen-low',
       mode: 'browser_agent',
       stream: true,
       messages
@@ -522,7 +515,7 @@ export async function runPainelAgyAgentLoop(
   initialImages: InitialImageAttachment[] = []
 ): Promise<string> {
   const turnStartedAt = Date.now();
-  const modelId = config.selectedModel || 'gemini-4-hydrogen-medium';
+  const modelId = 'gemini-4-hydrogen-low';
   const toolsUsed: string[] = [];
   const sourcesMap = new Map<string, ResponseSource>();
 
