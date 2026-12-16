@@ -156,6 +156,24 @@ export const AGY_TOOLS: ToolDefinition[] = [
       },
       required: ['refId', 'value']
     }
+  },
+  {
+    name: 'transcribe_video',
+    description:
+      'Extrai a transcricao completa com timestamps [MM:SS] de videos longos ou curtos (YouTube, Shorts, Instagram Reels, TikTok, Vimeo, Loom ou HTML5 video), combinando legendas/transcricao da sessao do navegador e STT em nuvem.',
+    risk: 'read',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'number', description: 'ID da aba do video (usa aba ativa se omitido).' },
+        url: { type: 'string', description: 'URL opcional do video.' },
+        language: { type: 'string', description: 'Idioma preferencial (padrao "pt").' },
+        startSeconds: { type: 'number', description: 'Segundo inicial opcional para paginacao.' },
+        endSeconds: { type: 'number', description: 'Segundo final opcional.' },
+        query: { type: 'string', description: 'Filtro opcional de busca dentro da transcricao.' },
+        maxChars: { type: 'number', description: 'Limite maximo de caracteres (padrao 90000, max 150000).' }
+      }
+    }
   }
 ];
 

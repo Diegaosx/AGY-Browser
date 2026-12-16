@@ -433,6 +433,10 @@
   <section id="view-details" class="sub-view hidden">
     <div class="card">
       <h3>Detalhes da Resposta</h3>
+      <div id="details-conv-id-row" class="details-row details-id-row">
+        <span id="details-conv-id" class="details-conv-id"></span>
+        <button id="btn-copy-conv-id" class="link-btn" type="button">Copiar ID</button>
+      </div>
       <div id="details-model" class="details-row"></div>
       <div id="details-duration" class="details-row muted"></div>
       <div id="details-tools" class="details-row muted"></div>
@@ -529,6 +533,13 @@
         <path d="M4 22v-7" />
       </svg>
       <span>Informar problema juridico</span>
+    </button>
+    <button id="resp-menu-copy-id" class="menu-item" type="button">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
+        <rect x="9" y="9" width="13" height="13" rx="2" />
+        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+      </svg>
+      <span>Copiar ID da conversa</span>
     </button>
     <button id="resp-menu-details" class="menu-item" type="button">
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">

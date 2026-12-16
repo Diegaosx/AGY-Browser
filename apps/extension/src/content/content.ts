@@ -468,11 +468,712 @@ function getPageText(maxChars = 15000) {
   }
 
   const text = parts.join('\n\n').trim();
+  const ytId = extractYoutubeVideoId(location.href);
+  const hasVideo = Boolean(ytId || document.querySelector('video'));
   return {
     title: document.title,
     url: location.href,
     truncated: text.length > maxChars,
+    ...(hasVideo
+      ? {
+          hasVideo: true,
+          videoTranscriptHint:
+            'Pagina de video detectada: use a ferramenta transcribe_video para obter a transcricao completa do inicio ao fim com timestamps.'
+        }
+      : {}),
     text: text.slice(0, maxChars)
+  };
+}
+
+interface TranscriptCue {
+  start: number;
+  dur: number;
+  text: string;
+}
+
+interface ExtractVideoTranscriptOptions {
+  url?: string;
+  language?: string;
+  startSeconds?: number;
+  endSeconds?: number;
+  query?: string;
+  maxChars?: number;
+}
+
+function extractYoutubeVideoId(rawUrl?: string): string {
+  if (!rawUrl) return '';
+  const m = String(rawUrl).match(
+    /(?:youtube\.com\/watch\?.*?v=|youtu\.be\/|youtube\.com\/shorts\/|youtube\.com\/embed\/|youtube\.com\/live\/)([A-Za-z0-9_-]{11})/i
+  );
+  return m?.[1] || '';
+}
+
+function formatVideoTimestamp(sec: number): string {
+  const total = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function parseClockTimestamp(raw: string): number {
+  const clean = String(raw || '').trim().replace(',', '.');
+  const parts = clean.split(':').map((p) => Number(p) || 0);
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  return parts[0] || 0;
+}
+
+function decodeHtmlText(raw: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractBalancedJson(source: string, marker: string, openChar: '{' | '[' = '{'): unknown | null {
+  const idx = source.indexOf(marker);
+  if (idx < 0) return null;
+  const closeChar = openChar === '{' ? '}' : ']';
+  const start = source.indexOf(openChar, idx + marker.length);
+  if (start < 0) return null;
+
+  let depth = 0;
+  let inStr = false;
+  let escaped = false;
+
+  for (let i = start; i < source.length; i++) {
+    const ch = source[i];
+    if (inStr) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      continue;
+    }
+    if (ch === openChar) {
+      depth++;
+    } else if (ch === closeChar) {
+      depth--;
+      if (depth === 0) {
+        try {
+          return JSON.parse(source.slice(start, i + 1));
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function parseYoutubeCaptionPayload(rawBody: string): TranscriptCue[] {
+  const trimmed = String(rawBody || '').trim();
+  if (!trimmed) return [];
+
+  // 1. Formato JSON3 do YouTube
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        events?: Array<{ tStartMs?: number; dDurationMs?: number; segs?: Array<{ utf8?: string }> }>;
+      };
+      const cues: TranscriptCue[] = [];
+      for (const ev of parsed.events || []) {
+        if (!Array.isArray(ev?.segs)) continue;
+        const txt = ev.segs
+          .map((s) => String(s?.utf8 || ''))
+          .join('')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (!txt) continue;
+        cues.push({
+          start: Math.max(0, Number(ev.tStartMs || 0) / 1000),
+          dur: Math.max(0, Number(ev.dDurationMs || 0) / 1000),
+          text: txt
+        });
+      }
+      if (cues.length > 0) return cues;
+    } catch {
+      // Continua para fallback XML.
+    }
+  }
+
+  // 2. Formato XML srv3 (<p t="1230" d="4500">...</p>) ou srv1 (<text start="1.23" dur="4.5">...</text>)
+  const cues: TranscriptCue[] = [];
+  const pRegex = /<p\b[^>]*\bt="(\d+)"[^>]*?(?:\bd="(\d+)")?[^>]*>([\s\S]*?)<\/p>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = pRegex.exec(trimmed)) !== null) {
+    const txt = decodeHtmlText(m[3]);
+    if (!txt) continue;
+    cues.push({
+      start: Number(m[1] || 0) / 1000,
+      dur: Number(m[2] || 0) / 1000,
+      text: txt
+    });
+  }
+  if (cues.length > 0) return cues;
+
+  const textRegex = /<text\b[^>]*\bstart="([\d.]+)"[^>]*?(?:\bdur="([\d.]+)")?[^>]*>([\s\S]*?)<\/text>/gi;
+  while ((m = textRegex.exec(trimmed)) !== null) {
+    const txt = decodeHtmlText(m[3]);
+    if (!txt) continue;
+    cues.push({
+      start: Number(m[1] || 0),
+      dur: Number(m[2] || 0),
+      text: txt
+    });
+  }
+  return cues;
+}
+
+function parseWebVttOrSrt(rawBody: string): TranscriptCue[] {
+  const lines = String(rawBody || '').replace(/\r\n/g, '\n').split('\n');
+  const cues: TranscriptCue[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i].trim();
+    const arrowIdx = line.indexOf('-->');
+    if (arrowIdx > 0) {
+      const startPart = line.slice(0, arrowIdx).trim().split(/\s+/)[0];
+      const endPart = line.slice(arrowIdx + 3).trim().split(/\s+/)[0];
+      const start = parseClockTimestamp(startPart);
+      const end = parseClockTimestamp(endPart);
+      i++;
+      const textLines: string[] = [];
+      while (i < lines.length && lines[i].trim() !== '') {
+        textLines.push(lines[i].trim());
+        i++;
+      }
+      const txt = decodeHtmlText(textLines.join(' '));
+      if (txt) {
+        cues.push({ start, dur: Math.max(0, end - start), text: txt });
+      }
+    }
+    i++;
+  }
+  return cues;
+}
+
+function collectInnertubeTranscriptSegments(node: unknown, out: TranscriptCue[]): void {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const item of node) collectInnertubeTranscriptSegments(item, out);
+    return;
+  }
+  const obj = node as Record<string, unknown>;
+  if (obj.transcriptSegmentRenderer && typeof obj.transcriptSegmentRenderer === 'object') {
+    const seg = obj.transcriptSegmentRenderer as {
+      startMs?: string | number;
+      endMs?: string | number;
+      snippet?: { simpleText?: string; runs?: Array<{ text?: string }> };
+    };
+    const startMs = Number(seg.startMs || 0);
+    const endMs = Number(seg.endMs || startMs);
+    const txt = (
+      seg.snippet?.simpleText ||
+      (Array.isArray(seg.snippet?.runs) ? seg.snippet!.runs.map((r) => r?.text || '').join('') : '')
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (txt) {
+      out.push({
+        start: Math.max(0, startMs / 1000),
+        dur: Math.max(0, (endMs - startMs) / 1000),
+        text: txt
+      });
+    }
+    return;
+  }
+  for (const val of Object.values(obj)) {
+    collectInnertubeTranscriptSegments(val, out);
+  }
+}
+
+async function extractYoutubeDomTranscriptFallback(): Promise<TranscriptCue[]> {
+  const readRenderedSegments = (): TranscriptCue[] => {
+    const nodes = Array.from(document.querySelectorAll<HTMLElement>('ytd-transcript-segment-renderer'));
+    const out: TranscriptCue[] = [];
+    for (const node of nodes) {
+      const tsEl = node.querySelector<HTMLElement>('.segment-timestamp');
+      const txtEl = node.querySelector<HTMLElement>('.segment-text');
+      const tsRaw = (tsEl?.textContent || '').trim();
+      const txtRaw = (txtEl?.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!txtRaw) continue;
+      out.push({
+        start: parseClockTimestamp(tsRaw),
+        dur: 0,
+        text: txtRaw
+      });
+    }
+    return out;
+  };
+
+  let existing = readRenderedSegments();
+  if (existing.length === 0) {
+    const openBtn =
+      document.querySelector<HTMLElement>('ytd-video-description-transcript-section-renderer button') ||
+      document.querySelector<HTMLElement>('button[aria-label*="transcri" i]') ||
+      document.querySelector<HTMLElement>('button[aria-label*="transcript" i]');
+    if (openBtn) {
+      openBtn.click();
+      const deadline = Date.now() + 4500;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 250));
+        existing = readRenderedSegments();
+        if (existing.length > 0) break;
+      }
+    }
+  }
+
+  // Se o container for virtualizado, faz varredura rapida de scroll coletando todos os segmentos unicos.
+  const container = document.querySelector<HTMLElement>(
+    'ytd-transcript-Segment-list-renderer #segments-container, ytd-transcript-segment-list-renderer #segments-container'
+  );
+  if (container && container.scrollHeight > container.clientHeight * 1.5 && existing.length > 0) {
+    const byKey = new Map<string, TranscriptCue>();
+    for (const c of existing) byKey.set(`${Math.round(c.start * 10)}:${c.text}`, c);
+    const originalTop = container.scrollTop;
+    const stepPx = Math.max(400, container.clientHeight * 2);
+    for (let pos = 0; pos <= container.scrollHeight; pos += stepPx) {
+      container.scrollTop = pos;
+      await new Promise((r) => setTimeout(r, 35));
+      for (const c of readRenderedSegments()) {
+        byKey.set(`${Math.round(c.start * 10)}:${c.text}`, c);
+      }
+      if (byKey.size > 8000) break;
+    }
+    container.scrollTop = originalTop;
+    return Array.from(byKey.values()).sort((a, b) => a.start - b.start);
+  }
+
+  return existing;
+}
+
+function groupAndSliceCues(
+  rawCues: TranscriptCue[],
+  options: { startSeconds?: number; endSeconds?: number; query?: string; maxChars?: number }
+) {
+  const sorted = [...rawCues]
+    .filter((c) => c && typeof c.text === 'string' && c.text.trim())
+    .sort((a, b) => a.start - b.start);
+
+  // Deduplica legendas automaticas sobrepostas (rolling ASR captions).
+  const deduped: TranscriptCue[] = [];
+  for (const cue of sorted) {
+    const clean = cue.text.replace(/\s+/g, ' ').trim();
+    if (!clean) continue;
+    const prev = deduped[deduped.length - 1];
+    if (prev) {
+      if (prev.text === clean && Math.abs(cue.start - prev.start) < 6) continue;
+      if (clean.startsWith(prev.text) && cue.start - prev.start < 6) {
+        prev.text = clean;
+        continue;
+      }
+      if (prev.text.endsWith(clean) && cue.start - prev.start < 4) {
+        continue;
+      }
+    }
+    deduped.push({ start: cue.start, dur: cue.dur, text: clean });
+  }
+
+  // Agrupa em blocos de ~25s com timestamp [MM:SS].
+  const blocks: Array<{ sec: number; line: string }> = [];
+  let bucketStart = -1;
+  let bucketTexts: string[] = [];
+
+  const flushBucket = () => {
+    if (bucketStart >= 0 && bucketTexts.length > 0) {
+      const joined = bucketTexts.join(' ').replace(/\s+/g, ' ').trim();
+      if (joined) {
+        blocks.push({
+          sec: Math.floor(bucketStart),
+          line: `[${formatVideoTimestamp(bucketStart)}] ${joined}`
+        });
+      }
+    }
+    bucketStart = -1;
+    bucketTexts = [];
+  };
+
+  for (const cue of deduped) {
+    if (bucketStart < 0) {
+      bucketStart = cue.start;
+      bucketTexts.push(cue.text);
+      continue;
+    }
+    const currentLen = bucketTexts.join(' ').length;
+    if (cue.start - bucketStart >= 25 || currentLen + cue.text.length > 420) {
+      flushBucket();
+      bucketStart = cue.start;
+    }
+    bucketTexts.push(cue.text);
+  }
+  flushBucket();
+
+  const totalSegments = blocks.length;
+  const startSec = Math.max(0, Number(options.startSeconds) || 0);
+  const endSec = Math.max(0, Number(options.endSeconds) || 0);
+  const queryNorm = normalizeFold(options.query || '').trim();
+  const safeMaxChars = Math.max(2000, Math.min(Number(options.maxChars) || 90000, 150000));
+
+  let filtered = blocks;
+  if (startSec > 0) {
+    filtered = filtered.filter((b) => b.sec >= Math.max(0, startSec - 25));
+  }
+  if (endSec > 0) {
+    filtered = filtered.filter((b) => b.sec <= endSec + 25);
+  }
+  if (queryNorm) {
+    const keepIdx = new Set<number>();
+    filtered.forEach((b, idx) => {
+      if (normalizeFold(b.line).includes(queryNorm)) {
+        keepIdx.add(Math.max(0, idx - 1));
+        keepIdx.add(idx);
+        keepIdx.add(Math.min(filtered.length - 1, idx + 1));
+      }
+    });
+    filtered = Array.from(keepIdx)
+      .sort((a, b) => a - b)
+      .map((i) => filtered[i]);
+  }
+
+  const outLines: string[] = [];
+  let charCount = 0;
+  let truncated = false;
+  let nextStartSeconds: number | null = null;
+
+  for (const item of filtered) {
+    if (charCount + item.line.length + 1 > safeMaxChars && outLines.length > 0) {
+      truncated = true;
+      nextStartSeconds = item.sec;
+      break;
+    }
+    outLines.push(item.line);
+    charCount += item.line.length + 1;
+  }
+
+  const transcript = outLines.join('\n');
+  return {
+    totalSegments,
+    returnedSegments: outLines.length,
+    totalChars: transcript.length,
+    truncated,
+    nextStartSeconds,
+    transcript
+  };
+}
+
+function extractChaptersFromDescription(desc?: string): Array<{ timestamp: string; seconds: number; title: string }> {
+  if (!desc) return [];
+  const chapters: Array<{ timestamp: string; seconds: number; title: string }> = [];
+  for (const rawLine of desc.split(/\r?\n/)) {
+    const m = rawLine.trim().match(/^(?:[-*•]\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\s+[-–—:]?\s*(.+)$/);
+    if (m && m[2]) {
+      chapters.push({
+        timestamp: m[1],
+        seconds: parseClockTimestamp(m[1]),
+        title: m[2].trim().slice(0, 140)
+      });
+      if (chapters.length >= 40) break;
+    }
+  }
+  return chapters;
+}
+
+async function extractVideoTranscript(options: ExtractVideoTranscriptOptions = {}) {
+  const targetUrl = String(options.url || location.href).trim();
+  const preferredLang = String(options.language || 'pt').trim().toLowerCase();
+  const ytId = extractYoutubeVideoId(targetUrl) || extractYoutubeVideoId(location.href);
+
+  // 1. Extracao nativa no YouTube (sessao residencial do navegador do usuario)
+  if (ytId && /(?:^|\.)youtube\.com$/i.test(location.hostname)) {
+    let title = document.title.replace(/\s*-\s*YouTube$/i, '').trim();
+    let author = '';
+    let durationSeconds = 0;
+    let shortDescription = '';
+    let selectedLang = preferredLang;
+    let sourceMethod = '';
+    let cues: TranscriptCue[] = [];
+
+    try {
+      const watchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(ytId)}&hl=${encodeURIComponent(preferredLang || 'pt')}`;
+      const htmlResp = await fetch(watchUrl, { credentials: 'include' });
+      if (htmlResp.ok) {
+        const html = await htmlResp.text();
+        const playerResp =
+          (extractBalancedJson(html, 'ytInitialPlayerResponse =', '{') as Record<string, unknown> | null) ||
+          (extractBalancedJson(html, 'var ytInitialPlayerResponse =', '{') as Record<string, unknown> | null);
+
+        const videoDetails = (playerResp?.videoDetails || {}) as {
+          title?: string;
+          author?: string;
+          lengthSeconds?: string | number;
+          shortDescription?: string;
+        };
+        if (videoDetails.title) title = videoDetails.title;
+        if (videoDetails.author) author = videoDetails.author;
+        if (videoDetails.lengthSeconds) durationSeconds = Number(videoDetails.lengthSeconds) || 0;
+        if (videoDetails.shortDescription) shortDescription = videoDetails.shortDescription;
+
+        const captionsRenderer = (
+          playerResp?.captions as {
+            playerCaptionsTracklistRenderer?: {
+              captionTracks?: Array<{
+                baseUrl?: string;
+                languageCode?: string;
+                kind?: string;
+                isTranslatable?: boolean;
+              }>;
+            };
+          }
+        )?.playerCaptionsTracklistRenderer;
+        const tracks = Array.isArray(captionsRenderer?.captionTracks) ? captionsRenderer!.captionTracks! : [];
+
+        if (tracks.length > 0) {
+          const langPrefix = preferredLang.split('-')[0] || 'pt';
+          const scoreTrack = (t: { languageCode?: string; kind?: string }): number => {
+            const code = String(t.languageCode || '').toLowerCase();
+            const isManual = t.kind !== 'asr';
+            if (code === preferredLang && isManual) return 100;
+            if (code.startsWith(langPrefix) && isManual) return 90;
+            if (code === preferredLang) return 80;
+            if (code.startsWith(langPrefix)) return 75;
+            if (code.startsWith('pt') && isManual) return 70;
+            if (code.startsWith('pt')) return 65;
+            if (isManual) return 55;
+            if (code.startsWith('en')) return 45;
+            return 30;
+          };
+
+          const orderedTracks = [...tracks].sort((a, b) => scoreTrack(b) - scoreTrack(a));
+          for (const chosen of orderedTracks.slice(0, 3)) {
+            if (!chosen?.baseUrl) continue;
+            const sep = chosen.baseUrl.includes('?') ? '&' : '?';
+            for (const candidateUrl of [`${chosen.baseUrl}${sep}fmt=json3`, chosen.baseUrl]) {
+              try {
+                const capResp = await fetch(candidateUrl, { credentials: 'include' });
+                if (!capResp.ok) continue;
+                const capBody = await capResp.text();
+                const parsedCues = parseYoutubeCaptionPayload(capBody);
+                if (parsedCues.length > 0) {
+                  cues = parsedCues;
+                  selectedLang = String(chosen.languageCode || preferredLang);
+                  sourceMethod = chosen.kind === 'asr' ? 'youtube_browser_asr_captions' : 'youtube_browser_captions';
+                  break;
+                }
+              } catch {
+                // Tenta proximo formato/faixa.
+              }
+            }
+            if (cues.length > 0) break;
+          }
+        }
+
+        // Sub-metodo 2: Endpoint oficial Innertube get_transcript da mesma sessao
+        if (cues.length === 0) {
+          const paramsMatch = html.match(/"getTranscriptEndpoint"\s*:\s*\{\s*"params"\s*:\s*"([^"]+)"/);
+          const apiKeyMatch = html.match(/"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/);
+          const clientVerMatch = html.match(/"INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"/);
+          if (paramsMatch?.[1]) {
+            try {
+              const apiKey = apiKeyMatch?.[1] || '';
+              const clientVersion = clientVerMatch?.[1] || '2.20250101.00.00';
+              const endpoint = `https://www.youtube.com/youtubei/v1/get_transcript?prettyPrint=false${
+                apiKey ? `&key=${encodeURIComponent(apiKey)}` : ''
+              }`;
+              const itResp = await fetch(endpoint, {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  context: {
+                    client: {
+                      hl: preferredLang || 'pt',
+                      gl: 'BR',
+                      clientName: 'WEB',
+                      clientVersion
+                    }
+                  },
+                  params: paramsMatch[1]
+                })
+              });
+              if (itResp.ok) {
+                const itJson = await itResp.json();
+                const itCues: TranscriptCue[] = [];
+                collectInnertubeTranscriptSegments(itJson, itCues);
+                if (itCues.length > 0) {
+                  cues = itCues;
+                  sourceMethod = 'youtube_innertube_transcript';
+                }
+              }
+            } catch {
+              // Segue para fallback DOM.
+            }
+          }
+        }
+      }
+    } catch {
+      // Segue para fallback DOM.
+    }
+
+    // Sub-metodo 3: Painel de transcricao no DOM ativo do YouTube
+    if (cues.length === 0 && extractYoutubeVideoId(location.href) === ytId) {
+      try {
+        const domCues = await extractYoutubeDomTranscriptFallback();
+        if (domCues.length > 0) {
+          cues = domCues;
+          sourceMethod = 'youtube_dom_transcript_panel';
+        }
+      } catch {
+        // Ignora erro de DOM.
+      }
+    }
+
+    if (!durationSeconds) {
+      const vid = document.querySelector('video');
+      if (vid && Number.isFinite(vid.duration) && vid.duration > 0) {
+        durationSeconds = Math.round(vid.duration);
+      }
+    }
+
+    if (cues.length > 0) {
+      const sliced = groupAndSliceCues(cues, options);
+      const chapters = extractChaptersFromDescription(shortDescription);
+      return {
+        ok: true,
+        source: sourceMethod || 'youtube_browser',
+        title,
+        author: author || undefined,
+        url: `https://www.youtube.com/watch?v=${ytId}`,
+        videoId: ytId,
+        language: selectedLang,
+        durationSeconds: durationSeconds || undefined,
+        ...(chapters.length > 0 ? { chapters } : {}),
+        ...sliced
+      };
+    }
+
+    return {
+      ok: false,
+      needsCloudStt: true,
+      title,
+      author: author || undefined,
+      url: `https://www.youtube.com/watch?v=${ytId}`,
+      videoId: ytId,
+      durationSeconds: durationSeconds || undefined,
+      error: 'Video do YouTube sem faixa de legendas disponivel no player local.'
+    };
+  }
+
+  // 2. Paginas genericas com HTML5 <video> / <audio> (Vimeo, Loom, Reels, TikTok, cursos, players proprios)
+  let detectedMediaUrl = '';
+  let detectedDuration = 0;
+  const html5Cues: TranscriptCue[] = [];
+
+  for (const entry of collectDomRoots(20)) {
+    const mediaNodes = Array.from(entry.root.querySelectorAll<HTMLMediaElement>('video, audio'));
+    for (const media of mediaNodes) {
+      const src = media.currentSrc || media.src || media.querySelector('source')?.src || '';
+      if (!detectedMediaUrl && /^https?:\/\//i.test(src)) {
+        detectedMediaUrl = src;
+      }
+      if (!detectedDuration && Number.isFinite(media.duration) && media.duration > 0) {
+        detectedDuration = Math.round(media.duration);
+      }
+
+      // Cues ja carregadas em TextTracks
+      if (media.textTracks && media.textTracks.length > 0) {
+        for (let tIdx = 0; tIdx < media.textTracks.length; tIdx++) {
+          const tt = media.textTracks[tIdx];
+          if (tt.cues && tt.cues.length > 0) {
+            for (let cIdx = 0; cIdx < tt.cues.length; cIdx++) {
+              const cue = tt.cues[cIdx] as VTTCue;
+              const txt = decodeHtmlText(String(cue?.text || ''));
+              if (txt) {
+                html5Cues.push({
+                  start: Number(cue.startTime || 0),
+                  dur: Math.max(0, Number((cue.endTime || 0) - (cue.startTime || 0))),
+                  text: txt
+                });
+              }
+            }
+            if (html5Cues.length > 0) break;
+          }
+        }
+      }
+
+      // Tracks <track src="...vtt/srt">
+      if (html5Cues.length === 0) {
+        const trackEls = Array.from(media.querySelectorAll<HTMLTrackElement>('track[src]'));
+        for (const tr of trackEls) {
+          if (!tr.src || !/^https?:\/\//i.test(tr.src)) continue;
+          try {
+            const trResp = await fetch(tr.src, { credentials: 'include' });
+            if (trResp.ok) {
+              const trBody = await trResp.text();
+              const parsed = parseWebVttOrSrt(trBody);
+              if (parsed.length > 0) {
+                html5Cues.push(...parsed);
+                break;
+              }
+            }
+          } catch {
+            // Track cross-origin sem CORS; fallback STT em nuvem assumira.
+          }
+        }
+      }
+      if (html5Cues.length > 0) break;
+    }
+    if (html5Cues.length > 0) break;
+  }
+
+  if (html5Cues.length > 0) {
+    const sliced = groupAndSliceCues(html5Cues, options);
+    return {
+      ok: true,
+      source: 'html5_video_tracks',
+      title: document.title,
+      url: location.href,
+      language: preferredLang,
+      durationSeconds: detectedDuration || undefined,
+      mediaUrl: detectedMediaUrl || undefined,
+      ...sliced
+    };
+  }
+
+  return {
+    ok: false,
+    needsCloudStt: true,
+    title: document.title,
+    url: targetUrl || location.href,
+    mediaUrl: detectedMediaUrl || undefined,
+    durationSeconds: detectedDuration || undefined,
+    error: 'Nenhuma legenda local encontrada no elemento de video; requer transcricao por audio (Cloud STT).'
   };
 }
 
@@ -951,6 +1652,23 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           data: getPageText(Number(message.maxChars || 15000))
         });
         return false;
+      case 'EXTRACT_VIDEO_TRANSCRIPT':
+        extractVideoTranscript({
+          url: typeof message.url === 'string' ? message.url : undefined,
+          language: typeof message.language === 'string' ? message.language : undefined,
+          startSeconds: typeof message.startSeconds === 'number' ? message.startSeconds : undefined,
+          endSeconds: typeof message.endSeconds === 'number' ? message.endSeconds : undefined,
+          query: typeof message.query === 'string' ? message.query : undefined,
+          maxChars: typeof message.maxChars === 'number' ? message.maxChars : undefined
+        })
+          .then((data) => sendResponse({ ok: true, data }))
+          .catch((err) =>
+            sendResponse({
+              ok: false,
+              error: err instanceof Error ? err.message : String(err)
+            })
+          );
+        return true;
       case 'FORM_INPUT':
         sendResponse({
           ok: true,

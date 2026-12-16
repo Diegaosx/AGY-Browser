@@ -87,7 +87,20 @@ let pendingAttachments: ComposerAttachment[] = [];
 const extraSharedTabs = new Map<number, ShareableTab>();
 let personalizedEnabled = true;
 
-let activeConversationId: string = crypto.randomUUID();
+function generateExtensionConversationId(): string {
+  const rand = crypto.randomUUID().replace(/-/g, '').slice(0, 16);
+  return `conv-ext-${rand}`;
+}
+
+function normalizeExtensionConversationId(rawId?: string): string {
+  const trimmed = (rawId || '').trim();
+  if (!trimmed) return generateExtensionConversationId();
+  if (/^conv-ext-[a-zA-Z0-9_-]{4,80}$/i.test(trimmed)) return trimmed;
+  const clean = trimmed.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24);
+  return clean.length >= 4 ? `conv-ext-${clean}` : generateExtensionConversationId();
+}
+
+let activeConversationId: string = generateExtensionConversationId();
 let uiItems: UiChatItem[] = [];
 let conversationHistory: ChatMessage[] = [];
 let savedConversations: SavedConversation[] = [];
@@ -114,7 +127,14 @@ async function sendBg<T = unknown>(message: Record<string, unknown>): Promise<T>
 async function loadSavedConversations(): Promise<void> {
   const data = await chrome.storage.local.get(CONVERSATIONS_KEY);
   const raw = data[CONVERSATIONS_KEY];
-  savedConversations = Array.isArray(raw) ? (raw as SavedConversation[]) : [];
+  if (!Array.isArray(raw)) {
+    savedConversations = [];
+    return;
+  }
+  savedConversations = (raw as SavedConversation[]).map((conv) => ({
+    ...conv,
+    id: normalizeExtensionConversationId(conv.id)
+  }));
 }
 
 async function persistActiveConversation(): Promise<void> {
@@ -431,6 +451,24 @@ function openResponseMenu(anchor: HTMLElement, item: UiChatItem): void {
 
 function openResponseDetailsView(item: UiChatItem): void {
   const meta = item.meta;
+  const resolvedConvId = meta?.conversationId || activeConversationId;
+  const idRow = el<HTMLDivElement>('details-conv-id-row');
+  const idLabel = el<HTMLSpanElement>('details-conv-id');
+  const copyIdBtn = el<HTMLButtonElement>('btn-copy-conv-id');
+  if (resolvedConvId) {
+    idRow.classList.remove('hidden');
+    idLabel.textContent = `ID: ${resolvedConvId}`;
+    copyIdBtn.textContent = 'Copiar ID';
+    copyIdBtn.onclick = async () => {
+      await navigator.clipboard.writeText(resolvedConvId).catch(() => {});
+      copyIdBtn.textContent = 'Copiado';
+      window.setTimeout(() => {
+        copyIdBtn.textContent = 'Copiar ID';
+      }, 1500);
+    };
+  } else {
+    idRow.classList.add('hidden');
+  }
   el<HTMLDivElement>('details-model').textContent = `Usou ${meta?.modelLabel || currentSettings.painelAgy.selectedModel}`;
   el<HTMLDivElement>('details-duration').textContent = meta?.durationMs
     ? `Tempo de resposta: ${(meta.durationMs / 1000).toFixed(1)}s`
@@ -555,7 +593,8 @@ function createResponseActionBar(item: UiChatItem, includeDisclaimer = true): HT
         rating: item.rating,
         modelId: item.meta?.modelId || currentSettings.painelAgy.selectedModel,
         promptText: item.promptText || '',
-        responseText: item.text || ''
+        responseText: item.text || '',
+        conversationId: item.meta?.conversationId || activeConversationId
       });
     }
   };
@@ -612,6 +651,26 @@ function createResponseActionBar(item: UiChatItem, includeDisclaimer = true): HT
   bar.appendChild(btnRetry);
   bar.appendChild(btnCopy);
   bar.appendChild(btnMore);
+
+  const itemConvId = item.meta?.conversationId || activeConversationId;
+  if (itemConvId) {
+    const convBtn = document.createElement('button');
+    convBtn.type = 'button';
+    convBtn.className = 'conv-id-chip';
+    const shortId = itemConvId.length > 18 ? `${itemConvId.slice(0, 17)}...` : itemConvId;
+    convBtn.textContent = shortId;
+    convBtn.title = `ID da conversa: ${itemConvId} (clique para copiar)`;
+    convBtn.addEventListener('click', async () => {
+      await navigator.clipboard.writeText(itemConvId).catch(() => {});
+      convBtn.classList.add('copied');
+      convBtn.textContent = 'ID copiado';
+      window.setTimeout(() => {
+        convBtn.classList.remove('copied');
+        convBtn.textContent = shortId;
+      }, 1500);
+    });
+    bar.appendChild(convBtn);
+  }
 
   const sourcesCount = item.meta?.sources?.length || 0;
   if (sourcesCount > 0) {
@@ -833,6 +892,8 @@ function describeToolAction(tool: string, args: Record<string, unknown>): string
       return 'Mapeando elementos da pagina';
     case 'get_page_text':
       return 'Lendo conteudo da pagina';
+    case 'transcribe_video':
+      return 'Extraindo transcricao completa do video';
     case 'screenshot':
       return 'Capturando tela da aba';
     case 'computer':
@@ -856,6 +917,15 @@ function formatToolResultStatus(tool: string, ok: boolean, summary: string): str
     }
     if (tool === 'get_page_text' && typeof parsed.text === 'string') {
       return `${parsed.text.length} chars`;
+    }
+    if (tool === 'transcribe_video') {
+      const chars = typeof parsed.charCount === 'number'
+        ? parsed.charCount
+        : (typeof parsed.transcript === 'string' ? parsed.transcript.length : 0);
+      const segs = typeof parsed.segmentCount === 'number' && parsed.segmentCount > 0
+        ? ` (${parsed.segmentCount} blocos)`
+        : '';
+      return chars > 0 ? `${chars} chars${segs}` : 'Transcrito';
     }
   } catch {
     // Segue com status padrao.
@@ -1471,7 +1541,7 @@ function openMenu(): void {
 
 function loadConversation(conv: SavedConversation): void {
   if (activeAbortController) return;
-  activeConversationId = conv.id;
+  activeConversationId = normalizeExtensionConversationId(conv.id);
   uiItems = conv.uiItems.map((x) => ({ ...x }));
   conversationHistory = conv.llmHistory.map((m) => ({ ...m }));
   rebuildFeedFromItems();
@@ -1481,7 +1551,7 @@ function loadConversation(conv: SavedConversation): void {
 
 function startNewConversation(): void {
   if (activeAbortController) return;
-  activeConversationId = crypto.randomUUID();
+  activeConversationId = generateExtensionConversationId();
   uiItems = [];
   conversationHistory = [];
   el<HTMLDivElement>('chat-feed').innerHTML = '';
@@ -1501,6 +1571,7 @@ function createMenuConversationButton(conv: SavedConversation): HTMLButtonElemen
   const label = document.createElement('span');
   label.className = 'menu-recent-label';
   label.textContent = conv.title;
+  btn.title = `${conv.title} (${conv.id})`;
 
   btn.appendChild(icon);
   btn.appendChild(label);
@@ -1625,8 +1696,18 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
         onPhaseChange: (phase) => activity.setPhase(phase),
         onStreamStatus: (status) => activity.pushStatus(status.message),
         onStreamPreview: (partial) => activity.setPreview(partial),
+        onConversationId: (serverCid) => {
+          activeConversationId = normalizeExtensionConversationId(serverCid);
+        },
         onStepText: (text, meta) => {
-          if (meta) emittedFinalStep = true;
+          if (meta) {
+            emittedFinalStep = true;
+            if (!meta.conversationId) {
+              meta.conversationId = activeConversationId;
+            } else {
+              activeConversationId = normalizeExtensionConversationId(meta.conversationId);
+            }
+          }
           appendChatMessage('assistant', text, false, true, {
             kind: 'assistant',
             text,
@@ -1657,13 +1738,22 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
       },
       conversationHistory,
       28,
-      initialImages
+      initialImages,
+      activeConversationId
     );
     if (!emittedFinalStep && finalReply && finalReply.trim()) {
       appendChatMessage('assistant', finalReply.trim(), false, true, {
         kind: 'assistant',
         text: finalReply.trim(),
         promptText: rawPrompt,
+        meta: {
+          conversationId: activeConversationId,
+          modelId: currentSettings.painelAgy.selectedModel || 'gemini-4-hydrogen-low',
+          modelLabel: 'Hydrogen',
+          durationMs: 0,
+          toolsUsed: [],
+          sources: []
+        },
         rating: null,
         llmHistoryBeforeLen: historyLenBeforeTurn
       });
@@ -1806,6 +1896,15 @@ function bindEvents(): void {
     if (item) openLegalReportView(item);
   });
 
+  el<HTMLButtonElement>('resp-menu-copy-id').addEventListener('click', async () => {
+    const item = activeMenuResponseItem;
+    closeResponseMenu();
+    const convId = item?.meta?.conversationId || activeConversationId;
+    if (!convId) return;
+    await navigator.clipboard.writeText(convId).catch(() => {});
+    appendChatMessage('system', `ID da conversa copiado: ${convId}`, false, false);
+  });
+
   el<HTMLButtonElement>('resp-menu-details').addEventListener('click', () => {
     const item = activeMenuResponseItem;
     closeResponseMenu();
@@ -1831,7 +1930,8 @@ function bindEvents(): void {
       description,
       promptText: activeLegalContextItem?.promptText || '',
       responseText: snippet,
-      modelId: activeLegalContextItem?.meta?.modelId || currentSettings.painelAgy.selectedModel
+      modelId: activeLegalContextItem?.meta?.modelId || currentSettings.painelAgy.selectedModel,
+      conversationId: activeLegalContextItem?.meta?.conversationId || activeConversationId
     });
 
     // Salva copia local de protocolo no navegador.

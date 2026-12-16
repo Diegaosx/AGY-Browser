@@ -408,9 +408,28 @@ export async function executeTool(
         : Array.isArray(rawArgs.tabIds) && rawArgs.tabIds.length > 0
           ? rawArgs.tabIds[0]
           : undefined;
-    targetTab = await resolveTargetTab(requestedTabId);
-    if (!targetUrl) {
-      targetUrl = targetTab.url;
+    if (toolName === 'transcribe_video' && requestedTabId === undefined && targetUrl) {
+      const allTabs = await chrome.tabs.query({});
+      const ytMatch = targetUrl.match(
+        /(?:youtube\.com\/watch\?.*?v=|youtu\.be\/|youtube\.com\/shorts\/)([A-Za-z0-9_-]{11})/i
+      );
+      const wantedYtId = ytMatch?.[1] || '';
+      const matchedTab =
+        allTabs.find((t) => {
+          if (!t.url) return false;
+          if (t.url === targetUrl) return true;
+          if (wantedYtId && t.url.includes(wantedYtId)) return true;
+          return wantedYtId ? /(?:^|\.)youtube\.com$/i.test(parseUrlTarget(t.url).hostname) : false;
+        }) || (await resolveTargetTab(undefined).catch(() => undefined));
+      targetTab = matchedTab;
+      if (!targetUrl && targetTab?.url) {
+        targetUrl = targetTab.url;
+      }
+    } else {
+      targetTab = await resolveTargetTab(requestedTabId);
+      if (!targetUrl) {
+        targetUrl = targetTab.url;
+      }
     }
   }
 
@@ -881,6 +900,134 @@ export async function executeTool(
           });
         } finally {
           chrome.tabs.sendMessage(tab.id, { type: 'HIDE_INDICATOR' }).catch(() => {});
+        }
+        break;
+      }
+
+      case 'transcribe_video': {
+        const effectiveUrl = String(targetUrl || targetTab?.url || '').trim();
+        if (effectiveUrl) {
+          const check = validateSafeWebUrl(effectiveUrl);
+          if (!check.allowed) throw new Error(check.reason || 'URL bloqueada pela politica de seguranca.');
+        }
+
+        const language = typeof rawArgs.language === 'string' && rawArgs.language.trim() ? rawArgs.language.trim() : 'pt';
+        const startSeconds = typeof rawArgs.startSeconds === 'number' ? rawArgs.startSeconds : undefined;
+        const endSeconds = typeof rawArgs.endSeconds === 'number' ? rawArgs.endSeconds : undefined;
+        const query = typeof rawArgs.query === 'string' ? rawArgs.query.trim() : undefined;
+        const maxChars = Math.max(2000, Math.min(Number(rawArgs.maxChars || 90000), 150000));
+        const localOnly = rawArgs.localOnly === true;
+
+        let localData: Record<string, unknown> | null = null;
+        if (targetTab?.id !== undefined && targetTab.url && /^https?:\/\//i.test(targetTab.url)) {
+          const tabHost = parseUrlTarget(targetTab.url).hostname;
+          const reqHost = effectiveUrl ? parseUrlTarget(effectiveUrl).hostname : tabHost;
+          const bothYoutube =
+            /(?:youtube\.com|youtu\.be)$/i.test(tabHost) && /(?:youtube\.com|youtu\.be)$/i.test(reqHost);
+          const samePage = !effectiveUrl || targetTab.url === effectiveUrl || bothYoutube;
+
+          if (samePage) {
+            recordTabUsage(targetTab.id);
+            chrome.tabs
+              .sendMessage(targetTab.id, { type: 'SHOW_INDICATOR', label: 'HubAgy: extraindo transcricao do video' })
+              .catch(() => {});
+            try {
+              localData = await sendToTab<Record<string, unknown>>(
+                targetTab.id,
+                {
+                  type: 'EXTRACT_VIDEO_TRANSCRIPT',
+                  url: effectiveUrl || targetTab.url,
+                  language,
+                  startSeconds,
+                  endSeconds,
+                  query,
+                  maxChars
+                },
+                45000
+              );
+            } catch {
+              localData = null;
+            } finally {
+              chrome.tabs.sendMessage(targetTab.id, { type: 'HIDE_INDICATOR' }).catch(() => {});
+            }
+          }
+        }
+
+        if (
+          localData &&
+          localData.ok === true &&
+          typeof localData.transcript === 'string' &&
+          localData.transcript.trim().length > 20
+        ) {
+          result = localData;
+          break;
+        }
+
+        if (localOnly) {
+          result = localData || {
+            ok: false,
+            error: 'Transcricao local indisponivel na aba atual.'
+          };
+          break;
+        }
+
+        const apiToken = (settings.painelAgy?.apiToken || '').trim();
+        const rawBaseUrl = (settings.painelAgy?.baseUrl || 'https://app.hubagy.com').trim().replace(/\/+$/, '');
+        const baseUrl = /^https?:\/\//i.test(rawBaseUrl) ? rawBaseUrl : `https://${rawBaseUrl}`;
+        if (!apiToken) {
+          throw new Error(
+            (localData && typeof localData.error === 'string' ? `${localData.error} ` : '') +
+              'Faca login no HubAgy para usar a transcricao por audio em nuvem.'
+          );
+        }
+
+        if (targetTab?.id !== undefined) {
+          chrome.tabs
+            .sendMessage(targetTab.id, { type: 'SHOW_INDICATOR', label: 'HubAgy: transcrevendo audio em nuvem...' })
+            .catch(() => {});
+        }
+        try {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 240000);
+          try {
+            const resp = await fetch(`${baseUrl}/api/v1/extension/transcribe-video`, {
+              method: 'POST',
+              signal: ctrl.signal,
+              headers: {
+                'Content-Type': 'application/json',
+                'x-api-key': apiToken,
+                Authorization: `Bearer ${apiToken}`
+              },
+              body: JSON.stringify({
+                url: effectiveUrl,
+                mediaUrl: typeof localData?.mediaUrl === 'string' ? localData.mediaUrl : undefined,
+                title:
+                  (typeof localData?.title === 'string' && localData.title) ||
+                  targetTab?.title ||
+                  undefined,
+                tabId: targetTab?.id,
+                language,
+                startSeconds,
+                endSeconds,
+                query,
+                maxChars
+              })
+            });
+            const cloudJson = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
+            if (!resp.ok || !cloudJson?.ok) {
+              throw new Error(
+                (typeof cloudJson?.error === 'string' && cloudJson.error) ||
+                  `Falha na transcricao em nuvem (HTTP ${resp.status}).`
+              );
+            }
+            result = cloudJson;
+          } finally {
+            clearTimeout(timer);
+          }
+        } finally {
+          if (targetTab?.id !== undefined) {
+            chrome.tabs.sendMessage(targetTab.id, { type: 'HIDE_INDICATOR' }).catch(() => {});
+          }
         }
         break;
       }

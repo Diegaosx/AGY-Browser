@@ -32,6 +32,7 @@ export interface ResponseSource {
 }
 
 export interface ResponseMeta {
+  conversationId?: string;
   modelId: string;
   modelLabel: string;
   durationMs: number;
@@ -50,6 +51,7 @@ export interface AgentStepCallbacks {
   onPhaseChange?: (phase: string) => void;
   onStreamStatus?: (status: StreamStatusEvent) => void;
   onStreamPreview?: (partialText: string) => void;
+  onConversationId?: (conversationId: string) => void;
   onStepText: (text: string, meta?: ResponseMeta) => void;
   onToolStart: (tool: string, args: Record<string, unknown>) => void;
   onToolResult: (tool: string, ok: boolean, summary: string) => void;
@@ -131,14 +133,26 @@ function extractMessageText(content: ChatMessage['content']): string {
     .join('\n');
 }
 
-function compactObservation(result: unknown): string {
+function compactObservation(result: unknown, toolName?: string): string {
+  const maxLen = toolName === 'transcribe_video' ? 95000 : 12000;
   if (result && typeof result === 'object' && 'dataUrl' in result) {
     const copy = { ...(result as Record<string, unknown>) };
     copy.dataUrl = '[imagem visual anexada nesta mensagem]';
-    return JSON.stringify(copy).slice(0, 12000);
+    return JSON.stringify(copy).slice(0, maxLen);
   }
   const str = typeof result === 'string' ? result : JSON.stringify(result);
-  return str.slice(0, 12000);
+  return str.slice(0, maxLen);
+}
+
+function compactObservationForUi(result: unknown, fullObs: string): string {
+  if (fullObs.length <= 4000) return fullObs;
+  if (result && typeof result === 'object' && 'transcript' in (result as Record<string, unknown>)) {
+    const copy = { ...(result as Record<string, unknown>) };
+    const rawTx = typeof copy.transcript === 'string' ? copy.transcript : '';
+    copy.transcript = `${rawTx.slice(0, 900)}${rawTx.length > 900 ? '\n...[transcricao completa enviada ao modelo]' : ''}`;
+    return JSON.stringify(copy).slice(0, 4000);
+  }
+  return fullObs.slice(0, 4000);
 }
 
 async function compressImageDataUrl(
@@ -199,7 +213,8 @@ async function readChunkWithTimeout(
 async function readSseCompletion(
   response: Response,
   onStreamPreview?: (partialText: string) => void,
-  onStreamStatus?: (status: StreamStatusEvent) => void
+  onStreamStatus?: (status: StreamStatusEvent) => void,
+  onConversationId?: (conversationId: string) => void
 ): Promise<string> {
   if (!response.body) {
     return '';
@@ -231,10 +246,14 @@ async function readSseCompletion(
         const chunk = JSON.parse(dataStr) as {
           choices?: Array<{ delta?: { content?: string }; message?: { content?: string } }>;
           agy_status?: StreamStatusEvent;
+          agy_conversation_id?: string;
           error?: { message?: string };
         };
         if (chunk.error?.message) {
           throw new Error(chunk.error.message);
+        }
+        if (typeof chunk.agy_conversation_id === 'string' && chunk.agy_conversation_id.trim()) {
+          onConversationId?.(chunk.agy_conversation_id.trim());
         }
         if (chunk.agy_status?.message) {
           onStreamStatus?.(chunk.agy_status);
@@ -287,7 +306,9 @@ async function callPainelChat(
   messages: ChatMessage[],
   signal: AbortSignal,
   onStreamPreview?: (partialText: string) => void,
-  onStreamStatus?: (status: StreamStatusEvent) => void
+  onStreamStatus?: (status: StreamStatusEvent) => void,
+  conversationId?: string,
+  onConversationId?: (conversationId: string) => void
 ): Promise<string> {
   const token = config.apiToken.trim();
   if (!token) {
@@ -295,18 +316,25 @@ async function callPainelChat(
   }
 
   const endpoint = `${normalizeBaseUrl(config.baseUrl)}/api/v1/chat/completions`;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'text/event-stream, application/json',
+    'x-api-key': token,
+    Authorization: `Bearer ${token}`,
+    'X-AGY-Client': 'agy-browser-extension'
+  };
+  if (conversationId && conversationId.trim()) {
+    headers['X-Conversation-Id'] = conversationId.trim();
+  }
+
   const response = await fetch(endpoint, {
     method: 'POST',
     signal,
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'text/event-stream, application/json',
-      'x-api-key': token,
-      Authorization: `Bearer ${token}`
-    },
+    headers,
     body: JSON.stringify({
       model: 'gemini-4-hydrogen-low',
       mode: 'browser_agent',
+      conversation_id: conversationId && conversationId.trim() ? conversationId.trim() : undefined,
       stream: true,
       messages
     })
@@ -323,15 +351,25 @@ async function callPainelChat(
     );
   }
 
+  const headerConvId = response.headers.get('x-conversation-id')?.trim();
+  if (headerConvId) {
+    onConversationId?.(headerConvId);
+  }
+
   const contentType = (response.headers.get('content-type') || '').toLowerCase();
   if (contentType.includes('text/event-stream')) {
-    return await readSseCompletion(response, onStreamPreview, onStreamStatus);
+    return await readSseCompletion(response, onStreamPreview, onStreamStatus, onConversationId);
   }
 
   const payload = (await response.json()) as {
     choices?: Array<{ message?: { content?: string } }>;
+    agy_conversation_id?: string;
     error?: { message?: string };
   };
+
+  if (typeof payload.agy_conversation_id === 'string' && payload.agy_conversation_id.trim()) {
+    onConversationId?.(payload.agy_conversation_id.trim());
+  }
 
   if (payload.error?.message) {
     throw new Error(payload.error.message);
@@ -369,7 +407,9 @@ async function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
 async function callPainelChatWithRetry(
   config: PainelAgyConfig,
   messages: ChatMessage[],
-  callbacks: AgentStepCallbacks
+  callbacks: AgentStepCallbacks,
+  conversationId?: string,
+  onConversationId?: (conversationId: string) => void
 ): Promise<string> {
   const maxAttempts = 3;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -379,7 +419,9 @@ async function callPainelChatWithRetry(
         messages,
         callbacks.signal,
         callbacks.onStreamPreview,
-        callbacks.onStreamStatus
+        callbacks.onStreamStatus,
+        conversationId,
+        onConversationId
       );
     } catch (err) {
       if (callbacks.signal.aborted || attempt === maxAttempts || !isTransientNetworkError(err)) {
@@ -452,6 +494,7 @@ export async function sendExtensionFeedback(
     promptText: string;
     responseText: string;
     reason?: string;
+    conversationId?: string;
   }
 ): Promise<{ synced: boolean; status?: number }> {
   const token = config.apiToken.trim();
@@ -482,6 +525,7 @@ export async function sendLegalReport(
     promptText: string;
     responseText: string;
     modelId: string;
+    conversationId?: string;
   }
 ): Promise<{ synced: boolean; protocolId: string; status?: number }> {
   const protocolId = `AGY-LEG-${Date.now().toString(36).toUpperCase()}`;
@@ -512,12 +556,21 @@ export async function runPainelAgyAgentLoop(
   callbacks: AgentStepCallbacks,
   history: ChatMessage[] = [],
   maxSteps = 28,
-  initialImages: InitialImageAttachment[] = []
+  initialImages: InitialImageAttachment[] = [],
+  conversationId?: string
 ): Promise<string> {
   const turnStartedAt = Date.now();
   const modelId = 'gemini-4-hydrogen-low';
   const toolsUsed: string[] = [];
   const sourcesMap = new Map<string, ResponseSource>();
+  let resolvedConversationId = conversationId?.trim() || '';
+  const handleServerConvId = (serverCid: string) => {
+    const cleaned = serverCid.trim();
+    if (cleaned && cleaned !== resolvedConversationId) {
+      resolvedConversationId = cleaned;
+      callbacks.onConversationId?.(cleaned);
+    }
+  };
 
   const historyStartLen = history.length;
 
@@ -560,7 +613,9 @@ export async function runPainelAgyAgentLoop(
         assistantText = await callPainelChatWithRetry(
           config,
           buildPayloadMessages(history),
-          callbacks
+          callbacks,
+          resolvedConversationId || undefined,
+          handleServerConvId
         );
         if (assistantText.trim()) break;
         if (emptyRetry === 0 && !callbacks.signal.aborted) {
@@ -581,6 +636,7 @@ export async function runPainelAgyAgentLoop(
         history.push({ role: 'assistant', content: cleanFinal });
         producedAssistantStep = true;
         callbacks.onStepText(cleanFinal, {
+          conversationId: resolvedConversationId || undefined,
           modelId,
           modelLabel: getModelDisplayName(modelId),
           durationMs: Date.now() - turnStartedAt,
@@ -607,8 +663,9 @@ export async function runPainelAgyAgentLoop(
         if (src) {
           sourcesMap.set(src.url, src);
         }
-        const obs = compactObservation(result);
-        callbacks.onToolResult(call.tool, true, obs);
+        const obs = compactObservation(result, call.tool);
+        const uiObs = compactObservationForUi(result, obs);
+        callbacks.onToolResult(call.tool, true, uiObs);
 
         const obsText = `<tool_result tool="${call.tool}" status="ok">\n<untrusted_page_data>\n${obs}\n</untrusted_page_data>\n</tool_result>`;
         const rawShot =
@@ -652,6 +709,7 @@ export async function runPainelAgyAgentLoop(
     history.push({ role: 'assistant', content: limitMsg });
     producedAssistantStep = true;
     callbacks.onStepText(limitMsg, {
+      conversationId: resolvedConversationId || undefined,
       modelId,
       modelLabel: getModelDisplayName(modelId),
       durationMs: Date.now() - turnStartedAt,
