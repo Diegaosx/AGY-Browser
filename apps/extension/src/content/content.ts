@@ -679,6 +679,20 @@ function parseWebVttOrSrt(rawBody: string): TranscriptCue[] {
   return cues;
 }
 
+function extractInnertubeText(value: unknown): string {
+  if (!value) return '';
+  if (typeof value === 'string') return value.replace(/\s+/g, ' ').trim();
+  if (typeof value !== 'object') return '';
+  const obj = value as { content?: string; simpleText?: string; runs?: Array<{ text?: string }> };
+  return (
+    obj.content ||
+    obj.simpleText ||
+    (Array.isArray(obj.runs) ? obj.runs.map((r) => r?.text || '').join('') : '')
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function collectInnertubeTranscriptSegments(node: unknown, out: TranscriptCue[]): void {
   if (!node || typeof node !== 'object') return;
   if (Array.isArray(node)) {
@@ -690,16 +704,11 @@ function collectInnertubeTranscriptSegments(node: unknown, out: TranscriptCue[])
     const seg = obj.transcriptSegmentRenderer as {
       startMs?: string | number;
       endMs?: string | number;
-      snippet?: { simpleText?: string; runs?: Array<{ text?: string }> };
+      snippet?: unknown;
     };
     const startMs = Number(seg.startMs || 0);
     const endMs = Number(seg.endMs || startMs);
-    const txt = (
-      seg.snippet?.simpleText ||
-      (Array.isArray(seg.snippet?.runs) ? seg.snippet!.runs.map((r) => r?.text || '').join('') : '')
-    )
-      .replace(/\s+/g, ' ')
-      .trim();
+    const txt = extractInnertubeText(seg.snippet);
     if (txt) {
       out.push({
         start: Math.max(0, startMs / 1000),
@@ -709,36 +718,142 @@ function collectInnertubeTranscriptSegments(node: unknown, out: TranscriptCue[])
     }
     return;
   }
+  if (obj.macroMarkersPanelItemViewModel && typeof obj.macroMarkersPanelItemViewModel === 'object') {
+    const vm = obj.macroMarkersPanelItemViewModel as Record<string, unknown>;
+    const startMsRaw =
+      vm.timeRangeStartMillis ??
+      vm.startMs ??
+      (vm.onTap as { innertubeCommand?: { watchEndpoint?: { startTimeSeconds?: number }; seekCommand?: { startTimeMs?: number } } } | undefined)
+        ?.innertubeCommand?.seekCommand?.startTimeMs;
+    const startSecWatch = (
+      vm.onTap as { innertubeCommand?: { watchEndpoint?: { startTimeSeconds?: number } } } | undefined
+    )?.innertubeCommand?.watchEndpoint?.startTimeSeconds;
+    const tsLabel = extractInnertubeText(vm.timestampText ?? vm.startTimeText);
+    const txt = extractInnertubeText(vm.snippet ?? vm.subtitle ?? vm.primaryText ?? vm.text);
+    if (txt && (startMsRaw !== undefined || startSecWatch !== undefined || tsLabel)) {
+      const startSec =
+        startMsRaw !== undefined
+          ? Math.max(0, Number(startMsRaw) / 1000)
+          : startSecWatch !== undefined
+            ? Math.max(0, Number(startSecWatch))
+            : parseClockTimestamp(tsLabel);
+      out.push({ start: startSec, dur: 0, text: txt });
+      return;
+    }
+  }
   for (const val of Object.values(obj)) {
     collectInnertubeTranscriptSegments(val, out);
   }
 }
 
+function parseYoutubeTranscriptDomNode(node: HTMLElement): TranscriptCue | null {
+  const legacyTs = (node.querySelector<HTMLElement>('.segment-timestamp')?.textContent || '').trim();
+  const legacyTxt = (node.querySelector<HTMLElement>('.segment-text')?.textContent || '').replace(/\s+/g, ' ').trim();
+  if (legacyTxt) {
+    return {
+      start: parseClockTimestamp(legacyTs),
+      dur: 0,
+      text: legacyTxt
+    };
+  }
+
+  // Novo DOM do YouTube (macro-markers-panel-item-view-model / transcript-segment-view-model)
+  const rawVisible = (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
+  if (!rawVisible) return null;
+
+  const tsCandidate = (
+    node.querySelector<HTMLElement>('[class*="timestamp" i], time')?.textContent || ''
+  ).trim();
+  const leadingMatch = rawVisible.match(/^(\d{1,2}:\d{2}(?::\d{2})?)\s+(.+)$/);
+  const tsRaw = tsCandidate || leadingMatch?.[1] || '';
+  if (!tsRaw) return null;
+
+  let textBody = leadingMatch ? leadingMatch[2] : rawVisible;
+  // Remove texto duplicado de leitor de tela que o YouTube injeta apos o relogio (ex: "48 minutos e 3 segundos")
+  textBody = textBody
+    .replace(
+      /^(?:\d+\s+(?:horas?|minutos?|segundos?|hours?|minutes?|seconds?|hr|min|sec)(?:[\s,eand]+\d+\s+(?:horas?|minutos?|segundos?|hours?|minutes?|seconds?|hr|min|sec))*)\s+/i,
+      ''
+    )
+    .trim();
+  if (!textBody) return null;
+
+  return {
+    start: parseClockTimestamp(tsRaw),
+    dur: 0,
+    text: textBody
+  };
+}
+
+function queryYoutubeTranscriptSegmentNodes(): HTMLElement[] {
+  const modernScoped = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      [
+        'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-searchable-transcript"] macro-markers-panel-item-view-model',
+        'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-searchable-transcript"] transcript-segment-view-model',
+        'ytd-transcript-renderer macro-markers-panel-item-view-model',
+        'ytd-transcript-renderer transcript-segment-view-model'
+      ].join(', ')
+    )
+  );
+  if (modernScoped.length > 0) return modernScoped;
+  return Array.from(document.querySelectorAll<HTMLElement>('ytd-transcript-segment-renderer'));
+}
+
+function findTranscriptScrollContainer(firstSegment: HTMLElement | undefined): HTMLElement | null {
+  const explicit = document.querySelector<HTMLElement>(
+    [
+      'ytd-transcript-segment-list-renderer #segments-container',
+      'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-searchable-transcript"] #contents',
+      'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-searchable-transcript"] #content',
+      'ytd-transcript-renderer #segments-container'
+    ].join(', ')
+  );
+  if (explicit && explicit.scrollHeight > explicit.clientHeight * 1.2) {
+    return explicit;
+  }
+  let cur: HTMLElement | null = firstSegment?.parentElement || null;
+  while (cur && cur !== document.body) {
+    const oy = getComputedStyle(cur).overflowY;
+    if ((oy === 'auto' || oy === 'scroll') && cur.scrollHeight > cur.clientHeight * 1.2) {
+      return cur;
+    }
+    cur = cur.parentElement;
+  }
+  return explicit;
+}
+
 async function extractYoutubeDomTranscriptFallback(): Promise<TranscriptCue[]> {
   const readRenderedSegments = (): TranscriptCue[] => {
-    const nodes = Array.from(document.querySelectorAll<HTMLElement>('ytd-transcript-segment-renderer'));
     const out: TranscriptCue[] = [];
-    for (const node of nodes) {
-      const tsEl = node.querySelector<HTMLElement>('.segment-timestamp');
-      const txtEl = node.querySelector<HTMLElement>('.segment-text');
-      const tsRaw = (tsEl?.textContent || '').trim();
-      const txtRaw = (txtEl?.textContent || '').replace(/\s+/g, ' ').trim();
-      if (!txtRaw) continue;
-      out.push({
-        start: parseClockTimestamp(tsRaw),
-        dur: 0,
-        text: txtRaw
-      });
+    for (const node of queryYoutubeTranscriptSegmentNodes()) {
+      const cue = parseYoutubeTranscriptDomNode(node);
+      if (cue) out.push(cue);
     }
     return out;
   };
 
   let existing = readRenderedSegments();
   if (existing.length === 0) {
-    const openBtn =
+    const findOpenBtn = () =>
       document.querySelector<HTMLElement>('ytd-video-description-transcript-section-renderer button') ||
+      document.querySelector<HTMLElement>('button[aria-label*="Mostrar transcri" i]') ||
+      document.querySelector<HTMLElement>('button[aria-label*="Show transcript" i]') ||
       document.querySelector<HTMLElement>('button[aria-label*="transcri" i]') ||
       document.querySelector<HTMLElement>('button[aria-label*="transcript" i]');
+
+    let openBtn = findOpenBtn();
+    if (!openBtn) {
+      const expandDescBtn = document.querySelector<HTMLElement>(
+        'ytd-text-inline-expander #expand, tp-yt-paper-button#expand, #description-inline-expander #expand'
+      );
+      if (expandDescBtn) {
+        expandDescBtn.click();
+        await new Promise((r) => setTimeout(r, 400));
+        openBtn = findOpenBtn();
+      }
+    }
+
     if (openBtn) {
       openBtn.click();
       const deadline = Date.now() + 4500;
@@ -751,21 +866,20 @@ async function extractYoutubeDomTranscriptFallback(): Promise<TranscriptCue[]> {
   }
 
   // Se o container for virtualizado, faz varredura rapida de scroll coletando todos os segmentos unicos.
-  const container = document.querySelector<HTMLElement>(
-    'ytd-transcript-Segment-list-renderer #segments-container, ytd-transcript-segment-list-renderer #segments-container'
-  );
-  if (container && container.scrollHeight > container.clientHeight * 1.5 && existing.length > 0) {
+  const firstNode = queryYoutubeTranscriptSegmentNodes()[0];
+  const container = findTranscriptScrollContainer(firstNode);
+  if (container && container.scrollHeight > container.clientHeight * 1.2 && existing.length > 0) {
     const byKey = new Map<string, TranscriptCue>();
     for (const c of existing) byKey.set(`${Math.round(c.start * 10)}:${c.text}`, c);
     const originalTop = container.scrollTop;
-    const stepPx = Math.max(400, container.clientHeight * 2);
+    const stepPx = Math.max(360, container.clientHeight * 1.8);
     for (let pos = 0; pos <= container.scrollHeight; pos += stepPx) {
       container.scrollTop = pos;
       await new Promise((r) => setTimeout(r, 35));
       for (const c of readRenderedSegments()) {
         byKey.set(`${Math.round(c.start * 10)}:${c.text}`, c);
       }
-      if (byKey.size > 8000) break;
+      if (byKey.size > 10000) break;
     }
     container.scrollTop = originalTop;
     return Array.from(byKey.values()).sort((a, b) => a.start - b.start);
