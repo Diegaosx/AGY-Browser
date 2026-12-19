@@ -11,7 +11,8 @@ import {
   type RuntimeSessionState
 } from '@agy-browser/shared';
 import {
-  BUILTIN_PAINEL_MODELS,
+  HUBAGY_MODEL_ID,
+  HUBAGY_MODEL_LABEL,
   fetchPainelModels,
   runPainelAgyAgentLoop,
   sendExtensionFeedback,
@@ -469,7 +470,7 @@ function openResponseDetailsView(item: UiChatItem): void {
   } else {
     idRow.classList.add('hidden');
   }
-  el<HTMLDivElement>('details-model').textContent = `Usou ${meta?.modelLabel || currentSettings.painelAgy.selectedModel}`;
+  el<HTMLDivElement>('details-model').textContent = `Motor: ${HUBAGY_MODEL_LABEL}`;
   el<HTMLDivElement>('details-duration').textContent = meta?.durationMs
     ? `Tempo de resposta: ${(meta.durationMs / 1000).toFixed(1)}s`
     : 'Tempo de resposta: nao registrado';
@@ -591,7 +592,7 @@ function createResponseActionBar(item: UiChatItem, includeDisclaimer = true): HT
     if (item.rating) {
       void sendExtensionFeedback(currentSettings.painelAgy, {
         rating: item.rating,
-        modelId: item.meta?.modelId || currentSettings.painelAgy.selectedModel,
+        modelId: HUBAGY_MODEL_ID,
         promptText: item.promptText || '',
         responseText: item.text || '',
         conversationId: item.meta?.conversationId || activeConversationId
@@ -1496,21 +1497,6 @@ function renderAudit(entries: AuditEntry[]): void {
   }
 }
 
-function syncModelSelects(_selectedModel: string): void {
-  const defaultModelId = BUILTIN_PAINEL_MODELS[0]?.id || 'gemini-4-hydrogen-low';
-  for (const id of ['inline-model-select', 'painel-model']) {
-    const select = el<HTMLSelectElement>(id);
-    select.innerHTML = '';
-    for (const m of BUILTIN_PAINEL_MODELS) {
-      const opt = document.createElement('option');
-      opt.value = m.id;
-      opt.textContent = m.label || m.id;
-      select.appendChild(opt);
-    }
-    select.value = defaultModelId;
-  }
-}
-
 function populateForms(): void {
   el<HTMLSelectElement>('policy-mode').value = currentSettings.policy.mode;
   el<HTMLSelectElement>('bridge-transport').value = currentSettings.bridge.transport;
@@ -1519,7 +1505,6 @@ function populateForms(): void {
   el<HTMLInputElement>('painel-device-alias').value = currentSettings.painelAgy.deviceAlias || '';
   el<HTMLInputElement>('painel-url').value = currentSettings.painelAgy.baseUrl || 'https://app.hubagy.com/';
   el<HTMLInputElement>('painel-token').value = currentSettings.painelAgy.apiToken;
-  syncModelSelects(currentSettings.painelAgy.selectedModel);
 }
 
 function closeMenu(): void {
@@ -1748,8 +1733,8 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
         promptText: rawPrompt,
         meta: {
           conversationId: activeConversationId,
-          modelId: currentSettings.painelAgy.selectedModel || 'gemini-4-hydrogen-low',
-          modelLabel: 'Hydrogen',
+          modelId: HUBAGY_MODEL_ID,
+          modelLabel: HUBAGY_MODEL_LABEL,
           durationMs: 0,
           toolsUsed: [],
           sources: []
@@ -1930,7 +1915,7 @@ function bindEvents(): void {
       description,
       promptText: activeLegalContextItem?.promptText || '',
       responseText: snippet,
-      modelId: activeLegalContextItem?.meta?.modelId || currentSettings.painelAgy.selectedModel,
+      modelId: HUBAGY_MODEL_ID,
       conversationId: activeLegalContextItem?.meta?.conversationId || activeConversationId
     });
 
@@ -2134,15 +2119,6 @@ function bindEvents(): void {
     }
   });
 
-  el<HTMLSelectElement>('inline-model-select').addEventListener('change', async (e) => {
-    const model = (e.target as HTMLSelectElement).value;
-    currentSettings = await sendBg<ExtensionSettings>({
-      type: 'SAVE_SETTINGS',
-      payload: { painelAgy: { ...currentSettings.painelAgy, selectedModel: model } }
-    });
-    syncModelSelects(model);
-  });
-
   const bindApprovalBtn = (id: string, decision: 'approve_once' | 'allow_domain' | 'deny') => {
     el<HTMLButtonElement>(id).addEventListener('click', async () => {
       const approval = currentSession.pendingApproval;
@@ -2263,7 +2239,6 @@ function bindEvents(): void {
   });
 
   el<HTMLButtonElement>('btn-save-painel').addEventListener('click', async () => {
-    const selected = el<HTMLSelectElement>('painel-model').value;
     const deviceAlias = el<HTMLInputElement>('painel-device-alias').value.trim();
     currentSettings = await sendBg<ExtensionSettings>({
       type: 'SAVE_SETTINGS',
@@ -2271,13 +2246,12 @@ function bindEvents(): void {
         painelAgy: {
           baseUrl: el<HTMLInputElement>('painel-url').value.trim(),
           apiToken: el<HTMLInputElement>('painel-token').value.trim(),
-          selectedModel: selected,
+          selectedModel: HUBAGY_MODEL_ID,
           deviceAlias
         }
       }
     });
     populateForms();
-    syncModelSelects(selected);
     syncHeroVsFeed();
     renderStatus();
     el<HTMLDivElement>('painel-feedback').textContent = 'Configuracoes salvas com sucesso.';
@@ -2317,8 +2291,7 @@ function bindEvents(): void {
     feedback.textContent = 'Conectando...';
     try {
       await fetchPainelModels(baseUrl, apiToken);
-      syncModelSelects(BUILTIN_PAINEL_MODELS[0]?.id || 'gemini-4-hydrogen-low');
-      feedback.textContent = `Conexao OK. Modelo ativo: ${BUILTIN_PAINEL_MODELS[0]?.label || 'Hydrogen'}.`;
+      feedback.textContent = `Conexao OK. ${HUBAGY_MODEL_LABEL} pronta.`;
     } catch (err) {
       feedback.textContent = err instanceof Error ? err.message : String(err);
     }
@@ -2355,7 +2328,6 @@ function bindEvents(): void {
       syncHeroVsFeed();
       renderRules();
       renderStatus();
-      syncModelSelects(currentSettings.painelAgy.selectedModel);
     } else if (message?.type === 'REGION_CAPTURED') {
       const payload = message.payload as {
         rect: { x: number; y: number; width: number; height: number; dpr?: number };

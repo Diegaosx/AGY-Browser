@@ -293,10 +293,6 @@
           </button>
 
           <div class="composer-controls">
-            <select id="inline-model-select" class="model-pill-select" aria-label="Selecionar modelo">
-              <option value="gemini-4-hydrogen-low" selected>Hydrogen</option>
-            </select>
-
             <button id="btn-send-or-stop" class="send-circle-btn" type="button" title="Enviar" aria-label="Enviar">
               <svg id="icon-send" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2">
                 <path d="M12 19V5M5 12l7-7 7 7" />
@@ -343,14 +339,8 @@
         <span>Token de API do Usuario (agy_ide_live_... ou mcp_live_...)</span>
         <input id="painel-token" type="password" placeholder="Cole seu token gerado em #gateway" />
       </label>
-      <label class="field">
-        <span>Modelo Padrao</span>
-        <select id="painel-model">
-          <option value="gemini-4-hydrogen-low" selected>Hydrogen</option>
-        </select>
-      </label>
       <div class="row-actions">
-        <button id="btn-test-painel" class="btn btn-secondary btn-sm" type="button">Testar e Carregar Modelos</button>
+        <button id="btn-test-painel" class="btn btn-secondary btn-sm" type="button">Testar Conexao</button>
         <button id="btn-save-painel" class="btn btn-primary btn-sm" type="button">Salvar Token de Acesso</button>
       </div>
       <div id="painel-feedback" class="feedback muted"></div>

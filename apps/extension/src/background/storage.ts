@@ -51,8 +51,8 @@ export async function getSettings(): Promise<ExtensionSettings> {
   const raw = result[SETTINGS_KEY] as Partial<ExtensionSettings> | undefined;
   const painelAgy = { ...DEFAULT_SETTINGS.painelAgy, ...(raw?.painelAgy || {}) };
   let needsPersist = false;
-  if (painelAgy.selectedModel !== 'gemini-4-hydrogen-low') {
-    painelAgy.selectedModel = 'gemini-4-hydrogen-low';
+  if (painelAgy.selectedModel !== 'hubagy-auto') {
+    painelAgy.selectedModel = 'hubagy-auto';
     needsPersist = true;
   }
   if (!painelAgy.deviceId || !String(painelAgy.deviceId).trim()) {

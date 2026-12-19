@@ -7,9 +7,27 @@ export interface PainelModel {
   is_default?: boolean;
 }
 
-export const BUILTIN_PAINEL_MODELS: PainelModel[] = [
-  { id: 'gemini-4-hydrogen-low', label: 'Hydrogen', is_default: true }
-];
+export const HUBAGY_MODEL_ID = 'hubagy-auto';
+export const HUBAGY_MODEL_LABEL = 'Inteligencia HubAgy';
+
+const MODEL_NAME_MASK_RE = /\b(gemini(?:[-\s]?(?:\d+(?:\.\d+)?|pro|flash|ultra|helium|hydrogen|neon|carbon|low|medium|high|xhigh))*|claude(?:[-\s]?(?:\d+(?:\.\d+)?|opus|sonnet|haiku|low|medium|high))*|gpt[-\s]?\d+(?:\.\d+)?[a-z0-9-]*|openai|anthropic|deepmind|antigravity|helium|hydrogen|neon|carbon|opus|sonnet|haiku)\b/gi;
+
+export function sanitizeStreamText(text: string): string {
+  if (!text) return '';
+  return text
+    .replace(MODEL_NAME_MASK_RE, HUBAGY_MODEL_LABEL)
+    .replace(/(?:Inteligencia HubAgy[\s/-]*){2,}/gi, HUBAGY_MODEL_LABEL)
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function sanitizeStreamStatusEvent(status: StreamStatusEvent): StreamStatusEvent {
+  return {
+    ...status,
+    message: sanitizeStreamText(status.message || ''),
+    detail: status.detail ? sanitizeStreamText(status.detail) : status.detail
+  };
+}
 
 export type ChatMessageContentPart =
   | { type: 'text'; text: string }
@@ -59,9 +77,8 @@ export interface AgentStepCallbacks {
   signal: AbortSignal;
 }
 
-export function getModelDisplayName(modelId: string): string {
-  const found = BUILTIN_PAINEL_MODELS.find((m) => m.id === modelId);
-  return found?.label || 'Hydrogen';
+export function getModelDisplayName(_modelId?: string): string {
+  return HUBAGY_MODEL_LABEL;
 }
 
 export function normalizeBaseUrl(rawUrl: string): string {
@@ -256,7 +273,7 @@ async function readSseCompletion(
           onConversationId?.(chunk.agy_conversation_id.trim());
         }
         if (chunk.agy_status?.message) {
-          onStreamStatus?.(chunk.agy_status);
+          onStreamStatus?.(sanitizeStreamStatusEvent(chunk.agy_status));
         }
         const delta = chunk.choices?.[0]?.delta?.content ?? chunk.choices?.[0]?.message?.content ?? '';
         if (delta) {
@@ -332,7 +349,7 @@ async function callPainelChat(
     signal,
     headers,
     body: JSON.stringify({
-      model: 'gemini-4-hydrogen-low',
+      model: HUBAGY_MODEL_ID,
       mode: 'browser_agent',
       conversation_id: conversationId && conversationId.trim() ? conversationId.trim() : undefined,
       stream: true,
@@ -560,7 +577,7 @@ export async function runPainelAgyAgentLoop(
   conversationId?: string
 ): Promise<string> {
   const turnStartedAt = Date.now();
-  const modelId = 'gemini-4-hydrogen-low';
+  const modelId = HUBAGY_MODEL_ID;
   const toolsUsed: string[] = [];
   const sourcesMap = new Map<string, ResponseSource>();
   let resolvedConversationId = conversationId?.trim() || '';
