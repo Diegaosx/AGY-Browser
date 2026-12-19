@@ -328,7 +328,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           painelAgy: {
             ...curSettings.painelAgy,
             baseUrl: pending.baseUrl,
-            apiToken: tokenData.access_token
+            apiToken: tokenData.access_token,
+            userName: String(tokenData.user?.name || curSettings.painelAgy.userName || '').trim()
           }
         });
         await connectCloudTunnel(true);
@@ -342,7 +343,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const updatedSettings = await saveSettings({
           painelAgy: {
             ...curSettings.painelAgy,
-            apiToken: ''
+            apiToken: '',
+            userName: ''
           }
         });
         await connectCloudTunnel(true);

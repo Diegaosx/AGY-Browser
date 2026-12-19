@@ -336,10 +336,29 @@ function updateTopbarChatControls(): void {
   }
 }
 
+function extractUserFirstName(raw?: string): string {
+  const clean = String(raw || '').trim();
+  if (!clean) return '';
+  const base = clean.includes('@') ? clean.split('@')[0].replace(/[._-]+/g, ' ').trim() : clean;
+  const first = base.split(/\s+/).filter(Boolean)[0] || '';
+  if (!first) return '';
+  return first.charAt(0).toUpperCase() + first.slice(1);
+}
+
+function renderHeroGreeting(): void {
+  const titleEl = el<HTMLHeadingElement>('hero-title');
+  const rawName = currentSession.userName || currentSettings.painelAgy.userName || '';
+  const firstName = extractUserFirstName(rawName);
+  titleEl.textContent = firstName
+    ? `Olá ${firstName}, como posso te ajudar hoje?`
+    : 'Olá, como posso te ajudar hoje?';
+}
+
 function syncHeroVsFeed(): void {
   const hasToken = Boolean(currentSettings.painelAgy.apiToken.trim());
   const hasMessages = uiItems.length > 0;
 
+  renderHeroGreeting();
   el<HTMLElement>('auth-onboarding').classList.toggle('hidden', hasToken);
   el<HTMLElement>('hero-empty').classList.toggle('hidden', !hasToken || hasMessages);
   el<HTMLElement>('chat-feed').classList.toggle('hidden', !hasToken || !hasMessages);
@@ -2321,6 +2340,7 @@ function bindEvents(): void {
       renderApprovalBanner(currentSession.pendingApproval);
       renderCloudNoticeBanner(currentSession.cloudNotice);
       renderAudit(currentSession.auditLog);
+      renderHeroGreeting();
       renderStatus();
     } else if (message?.type === 'SETTINGS_UPDATED') {
       currentSettings = message.payload as ExtensionSettings;

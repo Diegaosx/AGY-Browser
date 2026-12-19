@@ -1,5 +1,5 @@
 import type { CloudNoticePayload, RpcRequest, RpcResponse } from '@agy-browser/shared';
-import { getSettings, updateSessionState } from './storage.js';
+import { getSettings, saveSettings, updateSessionState } from './storage.js';
 import {
   executeTool,
   focusTabInBrowser,
@@ -137,6 +137,7 @@ function openCloudSocket(
             error?: string;
             primaryDeviceId?: string | null;
             primaryDeviceAlias?: string | null;
+            user?: { id?: string; name?: string; role?: string };
           };
           if (!msg || !msg.type) return;
 
@@ -153,9 +154,27 @@ function openCloudSocket(
                   }
                 }
               });
+              const resolvedUserName = String(msg.user?.name || '').trim();
+              if (resolvedUserName) {
+                const curSettings = await getSettings();
+                if (curSettings.painelAgy.userName !== resolvedUserName) {
+                  const nextSettings = await saveSettings({
+                    painelAgy: {
+                      ...curSettings.painelAgy,
+                      userName: resolvedUserName
+                    }
+                  });
+                  try {
+                    chrome.runtime.sendMessage({ type: 'SETTINGS_UPDATED', payload: nextSettings }).catch(() => {});
+                  } catch {
+                    // Side panel pode estar fechado.
+                  }
+                }
+              }
               const nextSess = await updateSessionState({
                 cloudConnected: true,
                 cloudError: undefined,
+                userName: resolvedUserName || undefined,
                 deviceId: deviceId || undefined,
                 deviceAlias: deviceAlias || undefined,
                 primaryDeviceId: msg.primaryDeviceId ?? null,

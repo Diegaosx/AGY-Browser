@@ -89,6 +89,7 @@ export interface PainelAgyConfig {
   baseUrl: string;
   apiToken: string;
   selectedModel: string;
+  userName?: string;
   deviceId?: string;
   deviceAlias?: string;
 }
@@ -113,6 +114,7 @@ export interface RuntimeSessionState {
   lastBridgeError?: string;
   cloudConnected?: boolean;
   cloudError?: string;
+  userName?: string;
   deviceId?: string;
   deviceAlias?: string;
   primaryDeviceId?: string | null;
@@ -128,6 +130,7 @@ export const DEFAULT_PAINEL_AGY_CONFIG: PainelAgyConfig = {
   baseUrl: 'https://app.hubagy.com/',
   apiToken: '',
   selectedModel: 'hubagy-auto',
+  userName: '',
   deviceId: '',
   deviceAlias: ''
 };
