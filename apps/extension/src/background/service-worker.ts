@@ -17,10 +17,16 @@ import {
 import { detachDebugger, markDebuggerDetached } from './cdp-manager.js';
 import { getSessionState, getSettings, saveSettings, updateSessionState } from './storage.js';
 import {
+  acquireTabIntoAgentGroup,
   executeTool,
   focusTabInBrowser,
+  getAgentGroupStatus,
+  manageAgentGroup,
+  pinWorkingTab,
+  prepareTurnTab,
   rejectAllPendingApprovals,
   releaseTabState,
+  resetConversationTabBinding,
   resolvePendingApproval,
   setActionWarningBadge
 } from './tool-executor.js';
@@ -89,6 +95,16 @@ chrome.debugger.onDetach.addListener((source) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   markDebuggerDetached(tabId);
   releaseTabState(tabId);
+});
+
+chrome.tabGroups?.onRemoved?.addListener((group) => {
+  void (async () => {
+    const session = await getSessionState();
+    if (session.tabGroupId === group.id) {
+      const next = await updateSessionState({ tabGroupId: null, workingTabId: null });
+      chrome.runtime.sendMessage({ type: 'SESSION_UPDATED', payload: next }).catch(() => {});
+    }
+  })();
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -246,6 +262,69 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const session = await updateSessionState({ cloudNotice: null });
         chrome.runtime.sendMessage({ type: 'SESSION_UPDATED', payload: session }).catch(() => {});
         sendResponse({ ok: true, data: focusResult });
+        break;
+      }
+
+      case 'GET_GROUP_STATUS': {
+        const status = await getAgentGroupStatus();
+        sendResponse({ ok: true, data: status });
+        break;
+      }
+
+      case 'PREPARE_TURN_TAB': {
+        const prep = await prepareTurnTab({
+          sourceTabId: typeof message.sourceTabId === 'number' ? message.sourceTabId : undefined,
+          promptText: String(message.promptText || ''),
+          shareActiveTab: message.shareActiveTab !== false,
+          forceStrategy:
+            message.forceStrategy === 'clone' || message.forceStrategy === 'adopt'
+              ? message.forceStrategy
+              : undefined
+        });
+        sendResponse({ ok: true, data: prep });
+        break;
+      }
+
+      case 'ACQUIRE_TAB_TO_GROUP': {
+        const targetId =
+          typeof message.tabId === 'number'
+            ? message.tabId
+            : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.id;
+        if (targetId === undefined) {
+          throw new Error('Nenhuma aba ativa disponivel para adicionar ao grupo HubAgy.');
+        }
+        const acquired = await acquireTabIntoAgentGroup(targetId, {
+          forceStrategy:
+            message.forceStrategy === 'clone' || message.forceStrategy === 'adopt'
+              ? message.forceStrategy
+              : undefined,
+          active: message.active === true
+        });
+        const status = await getAgentGroupStatus();
+        sendResponse({ ok: true, data: { acquired, groupStatus: status } });
+        break;
+      }
+
+      case 'SET_WORKING_TAB': {
+        const tabId = Number(message.tabId);
+        if (!Number.isFinite(tabId)) {
+          throw new Error('tabId invalido.');
+        }
+        const status = await pinWorkingTab(tabId);
+        sendResponse({ ok: true, data: status });
+        break;
+      }
+
+      case 'MANAGE_AGENT_GROUP': {
+        const action = message.action === 'close_agent_tabs' ? 'close_agent_tabs' : 'ungroup';
+        const outcome = await manageAgentGroup(action);
+        sendResponse({ ok: true, data: outcome });
+        break;
+      }
+
+      case 'RESET_CONVERSATION_TAB_BINDING': {
+        resetConversationTabBinding();
+        sendResponse({ ok: true });
         break;
       }
 

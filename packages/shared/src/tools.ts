@@ -14,7 +14,7 @@ export interface ToolDefinition {
 export const AGY_TOOLS: ToolDefinition[] = [
   {
     name: 'tabs_context',
-    description: 'Lista a aba ativa e as abas do grupo AGY Browser na janela atual, omitindo abas internas ou bloqueadas por politica.',
+    description: 'Lista as abas do grupo HubAgy (e o workingTabId ativo da tarefa) na janela atual, alem da aba ativa do usuario para referencia, omitindo abas internas ou bloqueadas por politica.',
     risk: 'read',
     inputSchema: {
       type: 'object',
@@ -27,14 +27,14 @@ export const AGY_TOOLS: ToolDefinition[] = [
   {
     name: 'tabs_create',
     description:
-      'Abre uma nova aba no grupo unico AGY Browser (maximo 3 abas no pool) ou reutiliza uma aba operaria existente quando reuse=true ou quando o pool atingir o limite.',
+      'Abre uma nova aba silenciosa em segundo plano (active=false por padrao) no grupo unico HubAgy (maximo 4 abas no pool) ou reutiliza uma aba operaria existente quando reuse=true ou quando o pool atingir o limite.',
     risk: 'navigate',
     inputSchema: {
       type: 'object',
       properties: {
         url: { type: 'string', description: 'URL inicial (padrao about:blank).' },
-        active: { type: 'boolean', description: 'Se deve focar a nova aba (padrao true).' },
-        group: { type: 'boolean', description: 'Se deve agrupar no Tab Group unico do agente (padrao true).' },
+        active: { type: 'boolean', description: 'Se deve focar a nova aba (padrao false para nao interromper o usuario).' },
+        group: { type: 'boolean', description: 'Se deve agrupar no Tab Group unico HubAgy (padrao true).' },
         reuse: {
           type: 'boolean',
           description: 'Se true, navega reutilizando uma aba operaria existente em vez de abrir mais uma.'
@@ -65,7 +65,7 @@ export const AGY_TOOLS: ToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        tabId: { type: 'number', description: 'ID da aba (usa aba ativa se omitido).' },
+        tabId: { type: 'number', description: 'ID da aba no grupo HubAgy (usa workingTabId do grupo se omitido).' },
         url: { type: 'string', description: 'URL de destino (https://...).' },
         action: { type: 'string', enum: ['goto', 'back', 'forward', 'reload'], description: 'Acao de navegacao.' }
       }
@@ -79,7 +79,7 @@ export const AGY_TOOLS: ToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        tabId: { type: 'number', description: 'ID da aba (usa aba ativa se omitido).' },
+        tabId: { type: 'number', description: 'ID da aba no grupo HubAgy (usa workingTabId do grupo se omitido).' },
         interactiveOnly: { type: 'boolean', description: 'Se true, retorna apenas elementos interativos.' },
         inViewportOnly: {
           type: 'boolean',
@@ -100,7 +100,7 @@ export const AGY_TOOLS: ToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        tabId: { type: 'number', description: 'ID da aba (usa aba ativa se omitido).' },
+        tabId: { type: 'number', description: 'ID da aba no grupo HubAgy (usa workingTabId do grupo se omitido).' },
         maxChars: { type: 'number', description: 'Limite de caracteres (padrao 15000).' }
       }
     }
@@ -112,7 +112,7 @@ export const AGY_TOOLS: ToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        tabId: { type: 'number', description: 'ID da aba (usa aba ativa se omitido).' },
+        tabId: { type: 'number', description: 'ID da aba no grupo HubAgy (usa workingTabId do grupo se omitido).' },
         fullPage: { type: 'boolean', description: 'Captura pagina inteira via CDP quando suportado.' },
         format: { type: 'string', enum: ['png', 'jpeg'], description: 'Formato da imagem (padrao png; use jpeg para ~5-8x menos bytes).' },
         quality: { type: 'number', description: 'Qualidade JPEG (30 a 100, padrao 80 quando format=jpeg).' }
@@ -126,7 +126,7 @@ export const AGY_TOOLS: ToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        tabId: { type: 'number', description: 'ID da aba (usa aba ativa se omitido).' },
+        tabId: { type: 'number', description: 'ID da aba no grupo HubAgy (usa workingTabId do grupo se omitido).' },
         action: {
           type: 'string',
           enum: ['click', 'double_click', 'right_click', 'hover', 'type', 'press_key', 'scroll'],
@@ -149,7 +149,7 @@ export const AGY_TOOLS: ToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        tabId: { type: 'number', description: 'ID da aba (usa aba ativa se omitido).' },
+        tabId: { type: 'number', description: 'ID da aba no grupo HubAgy (usa workingTabId do grupo se omitido).' },
         refId: { type: 'string', description: 'ref_id do campo retornado por read_page.' },
         value: { type: ['string', 'boolean'], description: 'Valor a preencher ou estado booleano para checkbox.' },
         submit: { type: 'boolean', description: 'Se true, envia Enter ou submit apos preencher.' }

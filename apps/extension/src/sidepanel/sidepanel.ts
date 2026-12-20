@@ -79,11 +79,33 @@ const SKILLS_KEY = 'agy_skills_v1';
 const PERSONALIZED_KEY = 'agy_personalized_v1';
 const MAX_SAVED_CONVERSATIONS = 25;
 
+interface AgentGroupStatus {
+  agentGroupId: number | null;
+  workingTabId: number | null;
+  activeTab: {
+    id?: number;
+    title: string;
+    url: string;
+    inAgentGroup: boolean;
+    shareable: boolean;
+  } | null;
+  groupTabs: Array<{
+    id: number;
+    title: string;
+    url: string;
+    active: boolean;
+    isWorking: boolean;
+    agentOwned: boolean;
+  }>;
+}
+
 let currentSettings: ExtensionSettings;
 let currentSession: RuntimeSessionState;
 let activeAbortController: AbortController | null = null;
 let shareActiveTab = true;
 let activeTabMeta: { id?: number; title: string; url: string } | null = null;
+let lastGroupStatus: AgentGroupStatus | null = null;
+let groupActionMode: 'adopt' | 'focus' | null = null;
 let pendingAttachments: ComposerAttachment[] = [];
 const extraSharedTabs = new Map<number, ShareableTab>();
 let personalizedEnabled = true;
@@ -1104,30 +1126,96 @@ function createLiveActivityIndicator(initialText: string) {
 }
 
 async function refreshActiveTabLabel(): Promise<void> {
+  let groupStatus: AgentGroupStatus | null = null;
   try {
-    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    groupStatus = await sendBg<AgentGroupStatus>({ type: 'GET_GROUP_STATUS' });
+    lastGroupStatus = groupStatus;
+    const tab = groupStatus.activeTab;
     if (tab?.url && !tab.url.startsWith('chrome://') && !tab.url.startsWith('chrome-extension://')) {
       activeTabMeta = { id: tab.id, title: tab.title || tab.url, url: tab.url };
     } else {
       activeTabMeta = tab?.title ? { id: tab.id, title: tab.title, url: '' } : null;
     }
   } catch {
-    activeTabMeta = null;
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      if (tab?.url && !tab.url.startsWith('chrome://') && !tab.url.startsWith('chrome-extension://')) {
+        activeTabMeta = { id: tab.id, title: tab.title || tab.url, url: tab.url };
+      } else {
+        activeTabMeta = tab?.title ? { id: tab.id, title: tab.title, url: '' } : null;
+      }
+    } catch {
+      activeTabMeta = null;
+    }
   }
 
   const bar = el<HTMLDivElement>('share-bar');
   const label = el<HTMLSpanElement>('share-tab-label');
-  bar.classList.toggle('paused', !shareActiveTab);
+  const dot = el<HTMLSpanElement>('share-group-dot');
+  const actionBtn = el<HTMLButtonElement>('btn-group-action');
+  const cleanBtn = el<HTMLButtonElement>('btn-group-clean');
 
-  if (!shareActiveTab && extraSharedTabs.size === 0) {
-    label.textContent = 'Compartilhamento da aba pausado';
+  const groupCount = groupStatus?.groupTabs.length || 0;
+  const activeInGroup = Boolean(groupStatus?.activeTab?.inAgentGroup);
+  const activeShareable = Boolean(groupStatus?.activeTab?.shareable);
+  const isRunning = Boolean(currentSession?.agentRunning || activeAbortController);
+
+  bar.classList.toggle('paused', !shareActiveTab && !activeInGroup && groupCount === 0);
+  dot.classList.toggle('hidden', groupCount === 0);
+  dot.classList.toggle('running', isRunning && groupCount > 0);
+  cleanBtn.classList.toggle('hidden', groupCount === 0 || isRunning);
+
+  groupActionMode = null;
+  actionBtn.classList.add('hidden');
+
+  if (activeInGroup) {
+    const groupPrefix = groupCount > 1 ? `Grupo HubAgy (${groupCount})` : 'Grupo HubAgy';
+    label.textContent = activeTabMeta?.title
+      ? `${groupPrefix} · "${activeTabMeta.title}"`
+      : groupPrefix;
+  } else if (groupCount > 0 && isRunning) {
+    label.textContent = `HubAgy operando em 2o plano (${groupCount} aba${groupCount > 1 ? 's' : ''})`;
+    if (groupStatus?.workingTabId) {
+      groupActionMode = 'focus';
+      actionBtn.textContent = 'Ver aba IA';
+      actionBtn.title = 'Focar a aba em que o HubAgy esta operando no grupo';
+      actionBtn.classList.remove('hidden');
+    }
+  } else if (!shareActiveTab && extraSharedTabs.size === 0) {
+    label.textContent =
+      groupCount > 0
+        ? `Grupo HubAgy em 2o plano (${groupCount} aba${groupCount > 1 ? 's' : ''})`
+        : 'Compartilhamento da aba pausado';
+    if (groupCount > 0 && groupStatus?.workingTabId) {
+      groupActionMode = 'focus';
+      actionBtn.textContent = 'Ver aba IA';
+      actionBtn.title = 'Ir para a aba ativa no grupo HubAgy';
+      actionBtn.classList.remove('hidden');
+    }
   } else if (extraSharedTabs.size > 0) {
     const total = extraSharedTabs.size + (shareActiveTab && activeTabMeta?.url ? 1 : 0);
     label.textContent = `Compartilhando ${total} guia(s)`;
+    if (activeShareable) {
+      groupActionMode = 'adopt';
+      actionBtn.textContent = '+ Grupo';
+      actionBtn.title = 'Mover a aba atual para dentro do grupo HubAgy sem recarregar';
+      actionBtn.classList.remove('hidden');
+    }
   } else if (activeTabMeta?.title) {
-    label.textContent = `Compartilhando "${activeTabMeta.title}"`;
+    label.textContent = activeShareable
+      ? `Aba "${activeTabMeta.title}" (isolada no grupo)`
+      : `Compartilhando "${activeTabMeta.title}"`;
+    if (activeShareable) {
+      groupActionMode = 'adopt';
+      actionBtn.textContent = '+ Grupo';
+      actionBtn.title = 'Mover esta aba para o grupo HubAgy sem recarregar';
+      actionBtn.classList.remove('hidden');
+    }
   } else {
-    label.textContent = 'Compartilhando aba atual';
+    label.textContent =
+      groupCount > 0
+        ? `Grupo HubAgy pronto (${groupCount} aba${groupCount > 1 ? 's' : ''})`
+        : 'Pronto para operar no grupo HubAgy';
   }
 }
 
@@ -1559,6 +1647,7 @@ function startNewConversation(): void {
   uiItems = [];
   conversationHistory = [];
   el<HTMLDivElement>('chat-feed').innerHTML = '';
+  void sendBg({ type: 'RESET_CONVERSATION_TAB_BINDING' }).catch(() => {});
   syncHeroVsFeed();
   showView('chat');
 }
@@ -1650,11 +1739,68 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
     }))
   });
 
+  activeAbortController = new AbortController();
+  updateSendButtonState();
+  await sendBg({ type: 'SET_AGENT_RUNNING', running: true }).catch(() => {});
+
+  const activity = createLiveActivityIndicator('Preparando ambiente no grupo HubAgy...');
+
+  let turnPrep: {
+    mode: 'in_group' | 'cloned' | 'adopted' | 'external_task';
+    reason?: string;
+    clonedFromTabId?: number;
+    workingTab: { id: number; title: string; url: string } | null;
+    groupStatus: AgentGroupStatus;
+  } | null = null;
+
+  try {
+    turnPrep = await sendBg({
+      type: 'PREPARE_TURN_TAB',
+      sourceTabId: activeTabMeta?.id,
+      promptText: rawPrompt,
+      shareActiveTab
+    });
+    if (turnPrep?.mode === 'cloned') {
+      activity.pushStatus('Pagina aberta em segundo plano no grupo HubAgy.');
+    } else if (turnPrep?.mode === 'adopted') {
+      activity.pushStatus('Aba vinculada ao grupo HubAgy preservando estado local.');
+    }
+    void refreshActiveTabLabel();
+  } catch {
+    turnPrep = null;
+  }
+
   const contextLines: string[] = [];
-  if (shareActiveTab && activeTabMeta?.url) {
+  if (turnPrep?.workingTab) {
+    const gid = turnPrep.groupStatus.agentGroupId;
+    contextLines.push(
+      `[Grupo HubAgy ativo: agentGroupId=${gid ?? 'auto'}, workingTabId=${turnPrep.workingTab.id} (execucao isolada em segundo plano, active=false)]`
+    );
+    contextLines.push(
+      `[Aba de trabalho no grupo HubAgy: tabId=${turnPrep.workingTab.id}, titulo="${turnPrep.workingTab.title}", url="${turnPrep.workingTab.url}"]`
+    );
+    if (turnPrep.mode === 'cloned') {
+      contextLines.push(
+        `[Isolamento ativo: a pagina original do usuario foi clonada silenciosamente para tabId=${turnPrep.workingTab.id} no grupo HubAgy. Trabalhe estritamente no tabId=${turnPrep.workingTab.id} para nao interferir na navegacao do usuario.]`
+      );
+    } else if (turnPrep.mode === 'adopted') {
+      contextLines.push(
+        `[Isolamento ativo: a aba foi movida para o grupo HubAgy sem recarregar para preservar seu estado local. Trabalhe estritamente no tabId=${turnPrep.workingTab.id}.]`
+      );
+    }
+    const otherGroupTabs = turnPrep.groupStatus.groupTabs.filter((t) => t.id !== turnPrep?.workingTab?.id);
+    for (const gt of otherGroupTabs.slice(0, 4)) {
+      contextLines.push(`[Outra aba no grupo HubAgy: tabId=${gt.id}, titulo="${gt.title}", url="${gt.url}"]`);
+    }
+  } else if (turnPrep?.mode === 'external_task') {
+    contextLines.push(
+      '[Escopo de abas: tarefa independente da aba atual do usuario. Use tabs_create com active=false para abrir o destino silenciosamente no grupo HubAgy sem alterar a aba ativa do usuario.]'
+    );
+  } else if (shareActiveTab && activeTabMeta?.url) {
     const idPart = activeTabMeta.id !== undefined ? `tabId=${activeTabMeta.id}, ` : '';
     contextLines.push(`[Contexto da aba ativa atual: ${idPart}titulo="${activeTabMeta.title}", url="${activeTabMeta.url}"]`);
   }
+
   for (const extraTab of extraSharedTabs.values()) {
     contextLines.push(`[Guia adicional compartilhada: tabId=${extraTab.id}, titulo="${extraTab.title}", url="${extraTab.url}"]`);
   }
@@ -1677,11 +1823,6 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
   const promptForModel =
     contextLines.length > 0 ? `${contextLines.join('\n')}\n\n${rawPrompt}` : rawPrompt;
 
-  activeAbortController = new AbortController();
-  updateSendButtonState();
-  await sendBg({ type: 'SET_AGENT_RUNNING', running: true }).catch(() => {});
-
-  const activity = createLiveActivityIndicator('Conectando ao motor...');
   let activeToolIndex = -1;
   let activeToolCard: ReturnType<typeof renderToolCardElement> | null = null;
 
@@ -1735,6 +1876,7 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
           }
           activeToolCard = null;
           activeToolIndex = -1;
+          void refreshActiveTabLabel();
         },
         executeTool: async (tool, args) => {
           return await sendBg({ type: 'RUN_TOOL', tool, args });
@@ -1771,6 +1913,7 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
     activeAbortController = null;
     updateSendButtonState();
     await sendBg({ type: 'SET_AGENT_RUNNING', running: false }).catch(() => {});
+    void refreshActiveTabLabel();
   }
 }
 
@@ -2014,6 +2157,32 @@ function bindEvents(): void {
       extraSharedTabs.clear();
     }
     void refreshActiveTabLabel();
+  });
+
+  el<HTMLButtonElement>('btn-group-action').addEventListener('click', async () => {
+    try {
+      if (groupActionMode === 'focus' && lastGroupStatus?.workingTabId) {
+        await sendBg({ type: 'FOCUS_TAB', tabId: lastGroupStatus.workingTabId });
+      } else if (groupActionMode === 'adopt' && activeTabMeta?.id !== undefined) {
+        await sendBg({
+          type: 'ACQUIRE_TAB_TO_GROUP',
+          tabId: activeTabMeta.id,
+          forceStrategy: 'adopt'
+        });
+      }
+      await refreshActiveTabLabel();
+    } catch (err) {
+      appendChatMessage('system', err instanceof Error ? err.message : String(err), true);
+    }
+  });
+
+  el<HTMLButtonElement>('btn-group-clean').addEventListener('click', async () => {
+    try {
+      await sendBg({ type: 'MANAGE_AGENT_GROUP', action: 'close_agent_tabs' });
+      await refreshActiveTabLabel();
+    } catch (err) {
+      appendChatMessage('system', err instanceof Error ? err.message : String(err), true);
+    }
   });
 
   const plusMenu = el<HTMLElement>('plus-menu');
@@ -2320,9 +2489,18 @@ function bindEvents(): void {
     void refreshActiveTabLabel();
   });
   chrome.tabs.onUpdated.addListener((_tabId, info) => {
-    if (info.title || info.status === 'complete') {
+    if (info.title || info.status === 'complete' || info.groupId !== undefined) {
       void refreshActiveTabLabel();
     }
+  });
+  chrome.tabs.onRemoved.addListener(() => {
+    void refreshActiveTabLabel();
+  });
+  chrome.tabGroups?.onUpdated?.addListener(() => {
+    void refreshActiveTabLabel();
+  });
+  chrome.tabGroups?.onRemoved?.addListener(() => {
+    void refreshActiveTabLabel();
   });
 
   chrome.runtime.onMessage.addListener((message) => {

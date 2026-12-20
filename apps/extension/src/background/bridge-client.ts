@@ -278,6 +278,10 @@ function openCloudSocket(
             setActionWarningBadge(true);
             const next = await updateSessionState({ cloudNotice: notice });
             notifySidePanelSession(next);
+            // Puxa o foco apenas quando o usuario precisa intervir manualmente (login, CAPTCHA, aprovacao).
+            if (notice.level === 'human_checkpoint' || notice.level === 'approval_required') {
+              void focusTabInBrowser(notice.tabId, notice.url).catch(() => {});
+            }
             try {
               chrome.runtime.sendMessage({ type: 'CLOUD_NOTICE_UPDATED', payload: notice }).catch(() => {});
             } catch {

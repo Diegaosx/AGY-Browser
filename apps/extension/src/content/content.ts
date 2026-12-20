@@ -1817,6 +1817,97 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           )
         });
         return false;
+      case 'PROBE_PAGE_STATE': {
+        let hasDirtyForm = false;
+        let hasUnsavedDraft = false;
+        let hasOpenModal = false;
+        let hasActiveMedia = false;
+
+        try {
+          const inputs = document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
+          for (const field of inputs) {
+            if (field.disabled || field.readOnly) continue;
+            if (field instanceof HTMLInputElement) {
+              const t = (field.type || 'text').toLowerCase();
+              if (t === 'hidden' || t === 'submit' || t === 'button' || t === 'reset' || t === 'search') {
+                continue;
+              }
+              if (t === 'checkbox' || t === 'radio') {
+                if (field.checked !== field.defaultChecked) {
+                  hasDirtyForm = true;
+                  break;
+                }
+                continue;
+              }
+              if (t === 'password') {
+                if (field.value.length > 0) {
+                  hasDirtyForm = true;
+                  break;
+                }
+                continue;
+              }
+            }
+            if (field.value.trim().length > 0 && field.value !== field.defaultValue) {
+              hasDirtyForm = true;
+              break;
+            }
+          }
+
+          if (!hasDirtyForm) {
+            const selects = document.querySelectorAll<HTMLSelectElement>('select');
+            for (const sel of selects) {
+              if (sel.disabled) continue;
+              const options = Array.from(sel.options);
+              if (options.some((opt) => opt.defaultSelected) && options.some((opt) => opt.selected !== opt.defaultSelected)) {
+                hasDirtyForm = true;
+                break;
+              }
+            }
+          }
+
+          const editables = document.querySelectorAll<HTMLElement>('[contenteditable="true"], [role="textbox"][contenteditable]');
+          for (const ed of editables) {
+            const rect = ed.getBoundingClientRect();
+            if (rect.width < 40 || rect.height < 20) continue;
+            if ((ed.innerText || ed.textContent || '').trim().length >= 12) {
+              hasUnsavedDraft = true;
+              break;
+            }
+          }
+
+          const modals = document.querySelectorAll<HTMLElement>('dialog[open], [role="dialog"][aria-modal="true"], [role="alertdialog"]');
+          for (const m of modals) {
+            const rect = m.getBoundingClientRect();
+            const style = window.getComputedStyle(m);
+            if (
+              style.display !== 'none' &&
+              style.visibility !== 'hidden' &&
+              Number(style.opacity || '1') > 0.1 &&
+              rect.width > 160 &&
+              rect.height > 100
+            ) {
+              hasOpenModal = true;
+              break;
+            }
+          }
+
+          const mediaNodes = document.querySelectorAll<HTMLMediaElement>('video, audio');
+          for (const media of mediaNodes) {
+            if (!media.paused && !media.ended && media.currentTime > 0) {
+              hasActiveMedia = true;
+              break;
+            }
+          }
+        } catch {
+          // Melhor esforco na inspecao de estado local.
+        }
+
+        sendResponse({
+          ok: true,
+          data: { hasDirtyForm, hasUnsavedDraft, hasOpenModal, hasActiveMedia }
+        });
+        return false;
+      }
       case 'SHOW_INDICATOR':
         showIndicator(String(message.label || 'HubAgy ativo'));
         sendResponse({ ok: true });

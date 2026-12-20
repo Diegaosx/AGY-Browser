@@ -43,7 +43,8 @@ export const DEFAULT_SESSION: RuntimeSessionState = {
   pendingApproval: null,
   cloudNotice: null,
   auditLog: [],
-  tabGroupId: null
+  tabGroupId: null,
+  workingTabId: null
 };
 
 export async function getSettings(): Promise<ExtensionSettings> {

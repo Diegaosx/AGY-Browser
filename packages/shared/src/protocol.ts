@@ -124,6 +124,7 @@ export interface RuntimeSessionState {
   cloudNotice?: CloudNoticePayload | null;
   auditLog: AuditEntry[];
   tabGroupId: number | null;
+  workingTabId: number | null;
 }
 
 export const DEFAULT_PAINEL_AGY_CONFIG: PainelAgyConfig = {

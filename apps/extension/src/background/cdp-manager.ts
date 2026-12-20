@@ -77,24 +77,48 @@ export async function captureTabScreenshot(
 
   try {
     if (fullPage) {
-      const metrics = await sendCdp<{ contentSize?: { width: number; height: number } }>(
+      const metrics = await sendCdpWithTimeout<{ contentSize?: { width: number; height: number } }>(
         tabId,
-        'Page.getLayoutMetrics'
+        'Page.getLayoutMetrics',
+        undefined,
+        6000
       );
       const width = Math.min(metrics.contentSize?.width || 1280, 2560);
       const height = Math.min(metrics.contentSize?.height || 800, 8000);
-      const result = await sendCdp<{ data: string }>(tabId, 'Page.captureScreenshot', {
-        ...cdpCaptureParams,
-        clip: { x: 0, y: 0, width, height, scale: 1 },
-        captureBeyondViewport: true
-      });
+      const result = await sendCdpWithTimeout<{ data: string }>(
+        tabId,
+        'Page.captureScreenshot',
+        {
+          ...cdpCaptureParams,
+          fromSurface: true,
+          clip: { x: 0, y: 0, width, height, scale: 1 },
+          captureBeyondViewport: true
+        },
+        12000
+      );
       return `data:image/${format};base64,${result.data}`;
     }
 
-    const result = await sendCdp<{ data: string }>(tabId, 'Page.captureScreenshot', cdpCaptureParams);
+    const result = await sendCdpWithTimeout<{ data: string }>(
+      tabId,
+      'Page.captureScreenshot',
+      {
+        ...cdpCaptureParams,
+        fromSurface: true
+      },
+      12000
+    );
     return `data:image/${format};base64,${result.data}`;
-  } catch {
+  } catch (cdpErr) {
     const tab = await chrome.tabs.get(tabId);
+    // Nunca usa captureVisibleTab se a aba alvo estiver em segundo plano,
+    // pois isso capturaria a aba ativa errada do usuario e contaminaria o raciocinio do agente.
+    if (!tab.active) {
+      const detail = cdpErr instanceof Error ? cdpErr.message : String(cdpErr);
+      throw new Error(
+        `Captura visual em segundo plano indisponivel na aba ${tabId} (${detail}). Use read_page ou get_page_text nesta aba ${tabId}, que operam em segundo plano sem tirar o foco do usuario.`
+      );
+    }
     const visibleOpts: chrome.tabs.CaptureVisibleTabOptions = { format };
     if (quality !== undefined) visibleOpts.quality = quality;
     return await chrome.tabs.captureVisibleTab(tab.windowId, visibleOpts);

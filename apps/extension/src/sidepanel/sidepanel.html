@@ -267,6 +267,7 @@
       <div class="composer-card">
         <div id="share-bar" class="share-bar">
           <div class="share-left">
+            <span id="share-group-dot" class="share-group-dot hidden" aria-hidden="true"></span>
             <span class="share-globe" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8">
                 <circle cx="12" cy="12" r="9" />
@@ -275,7 +276,11 @@
             </span>
             <span id="share-tab-label" class="share-label">Compartilhando aba atual</span>
           </div>
-          <button id="btn-toggle-share" class="share-close" type="button" title="Ativar/desativar contexto da aba">&times;</button>
+          <div class="share-actions">
+            <button id="btn-group-action" class="share-chip-btn hidden" type="button" title="Gerenciar aba no grupo HubAgy">+ Grupo</button>
+            <button id="btn-group-clean" class="share-chip-btn share-chip-subtle hidden" type="button" title="Fechar abas temporarias e desagrupar o grupo HubAgy">Limpar</button>
+            <button id="btn-toggle-share" class="share-close" type="button" title="Ativar/desativar contexto da aba">&times;</button>
+          </div>
         </div>
 
         <div id="attachments-strip" class="attachments-strip hidden"></div>

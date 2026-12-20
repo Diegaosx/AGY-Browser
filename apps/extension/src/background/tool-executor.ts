@@ -2,19 +2,24 @@ import {
   AGENT_TAB_GROUP_TITLE,
   PROTECTED_PROTOCOLS,
   RECYCLE_TAB_AFTER_NAVIGATIONS,
+  decideTabAcquisitionStrategy,
   evaluateElementActionSafety,
   evaluateToolPermission,
   isHardBlockedHost,
   matchDomainPattern,
   parseUrlTarget,
   pickWorkerTabForReuse,
+  promptLikelyTargetsCurrentPage,
   sanitizePromptCredentials,
   selectExistingAgentGroupId,
+  selectFallbackGroupTabId,
   validateSafeWebUrl,
   type AuditEntry,
   type ElementActionContext,
   type ExtensionNoticePayload,
+  type PageStateProbe,
   type PendingApproval,
+  type TabAcquisitionStrategy,
   type TabPoolCandidate
 } from '@agy-browser/shared';
 import { captureTabScreenshot, detachDebugger, runComputerAction, type ComputerActionParams } from './cdp-manager.js';
@@ -127,11 +132,124 @@ function notifySidePanel(type: string, payload?: unknown): void {
   }
 }
 
-async function resolveTargetTab(tabId?: unknown): Promise<chrome.tabs.Tab> {
+async function markTabNonDiscardable(tabId: number): Promise<void> {
+  try {
+    await chrome.tabs.update(tabId, { autoDiscardable: false });
+  } catch {
+    // Algumas abas especiais nao aceitam autoDiscardable.
+  }
+}
+
+async function setWorkingTabId(tabId: number | null): Promise<void> {
+  if (tabId !== null) {
+    await markTabNonDiscardable(tabId);
+  }
+  const current = await getSessionState();
+  if (current.workingTabId !== tabId) {
+    const next = await updateSessionState({ workingTabId: tabId });
+    notifySidePanel('SESSION_UPDATED', next);
+  }
+}
+
+async function getAgentGroupTabsInWindow(windowId?: number): Promise<{
+  agentGroupId: number | null;
+  tabs: chrome.tabs.Tab[];
+}> {
+  let resolvedWindowId = windowId;
+  if (resolvedWindowId === undefined) {
+    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    resolvedWindowId = active?.windowId;
+  }
+  const session = await getSessionState();
+  const agentGroupId =
+    resolvedWindowId !== undefined ? await findExistingAgentGroupId(resolvedWindowId) : session.tabGroupId;
+  if (agentGroupId === null) {
+    return { agentGroupId: null, tabs: [] };
+  }
+  try {
+    await chrome.tabGroups.get(agentGroupId);
+    const tabs = await chrome.tabs.query({ groupId: agentGroupId });
+    return { agentGroupId, tabs };
+  } catch {
+    return { agentGroupId: null, tabs: [] };
+  }
+}
+
+async function isTabInAgentGroup(tab: chrome.tabs.Tab): Promise<{
+  inGroup: boolean;
+  agentGroupId: number | null;
+}> {
+  if (tab.windowId === undefined) {
+    const session = await getSessionState();
+    const inGroup = session.tabGroupId !== null && tab.groupId === session.tabGroupId;
+    return { inGroup, agentGroupId: session.tabGroupId };
+  }
+  const agentGroupId = await findExistingAgentGroupId(tab.windowId);
+  const inGroup = agentGroupId !== null && tab.groupId !== undefined && tab.groupId === agentGroupId;
+  return { inGroup, agentGroupId };
+}
+
+function buildTabPoolCandidates(tabs: chrome.tabs.Tab[]): TabPoolCandidate[] {
+  return tabs
+    .filter((t): t is chrome.tabs.Tab & { id: number } => t.id !== undefined)
+    .map((t) => {
+      const stats = tabUsageMap.get(t.id);
+      return {
+        id: t.id,
+        active: Boolean(t.active),
+        lastUsedAt: stats?.lastUsedAt || 0,
+        navCount: stats?.navCount || 0,
+        agentOwned: stats?.agentOwned ?? true
+      };
+    });
+}
+
+async function resolveMappedCloneTab(sourceTabId: number): Promise<chrome.tabs.Tab | null> {
+  const mapping = clonedTabRedirectMap.get(sourceTabId);
+  if (!mapping) return null;
+
+  try {
+    const sourceTab = await chrome.tabs.get(sourceTabId).catch(() => null);
+    // Se o usuario navegou a aba original para outra URL, invalida o mapeamento antigo.
+    if (sourceTab?.url && mapping.sourceUrl && sourceTab.url !== mapping.sourceUrl) {
+      clonedTabRedirectMap.delete(sourceTabId);
+      return null;
+    }
+    const clonedTab = await chrome.tabs.get(mapping.targetTabId);
+    const { inGroup } = await isTabInAgentGroup(clonedTab);
+    if (!inGroup) {
+      clonedTabRedirectMap.delete(sourceTabId);
+      return null;
+    }
+    return clonedTab;
+  } catch {
+    clonedTabRedirectMap.delete(sourceTabId);
+    return null;
+  }
+}
+
+async function resolveTargetTab(tabId?: unknown, toolName?: string): Promise<chrome.tabs.Tab> {
   if (typeof tabId === 'number' && Number.isFinite(tabId)) {
+    if (toolName !== 'tabs_close' && toolName !== 'transcribe_video') {
+      const mapped = await resolveMappedCloneTab(tabId);
+      if (mapped) {
+        return mapped;
+      }
+    }
     try {
       return await chrome.tabs.get(tabId);
     } catch {
+      const session = await getSessionState();
+      const { tabs: groupTabs } = await getAgentGroupTabsInWindow();
+      const fallbackId = selectFallbackGroupTabId(buildTabPoolCandidates(groupTabs), session.workingTabId);
+      if (fallbackId !== null) {
+        const fallbackTab = groupTabs.find((t) => t.id === fallbackId);
+        if (fallbackTab) {
+          throw new Error(
+            `Aba ${tabId} nao existe mais. A aba ativa no grupo HubAgy e tabId=${fallbackTab.id} (${fallbackTab.title || 'sem titulo'} - ${fallbackTab.url || ''}). Repita usando este tabId.`
+          );
+        }
+      }
       const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
       if (active?.id !== undefined) {
         throw new Error(
@@ -141,6 +259,32 @@ async function resolveTargetTab(tabId?: unknown): Promise<chrome.tabs.Tab> {
       throw new Error(`Aba ${tabId} nao existe mais.`);
     }
   }
+
+  // Sem tabId explicito: prioriza estritamente a aba de trabalho (workingTabId) ou o grupo HubAgy,
+  // impedindo que a troca manual de aba pelo usuario quebre o raciocinio do agente.
+  const session = await getSessionState();
+  if (session.workingTabId !== null) {
+    try {
+      const pinned = await chrome.tabs.get(session.workingTabId);
+      const { inGroup } = await isTabInAgentGroup(pinned);
+      if (inGroup) {
+        return pinned;
+      }
+    } catch {
+      await setWorkingTabId(null);
+    }
+  }
+
+  const { tabs: groupTabs } = await getAgentGroupTabsInWindow();
+  const groupCandidateId = selectFallbackGroupTabId(buildTabPoolCandidates(groupTabs), session.workingTabId);
+  if (groupCandidateId !== null) {
+    const groupTab = groupTabs.find((t) => t.id === groupCandidateId);
+    if (groupTab) {
+      await setWorkingTabId(groupCandidateId);
+      return groupTab;
+    }
+  }
+
   const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (!active || active.id === undefined) {
     throw new Error('Nenhuma aba ativa encontrada na janela atual.');
@@ -215,10 +359,40 @@ interface TabUsageInfo {
   agentOwned: boolean;
 }
 
+interface ClonedRedirectEntry {
+  targetTabId: number;
+  sourceUrl: string;
+  createdAt: number;
+}
+
 const tabUsageMap = new Map<number, TabUsageInfo>();
+const clonedTabRedirectMap = new Map<number, ClonedRedirectEntry>();
+
+export function resetConversationTabBinding(): void {
+  clonedTabRedirectMap.clear();
+}
 
 export function releaseTabState(tabId: number): void {
   tabUsageMap.delete(tabId);
+  clonedTabRedirectMap.delete(tabId);
+  for (const [srcId, entry] of clonedTabRedirectMap.entries()) {
+    if (entry.targetTabId === tabId) {
+      clonedTabRedirectMap.delete(srcId);
+    }
+  }
+  void (async () => {
+    try {
+      const session = await getSessionState();
+      if (session.workingTabId === tabId) {
+        const { tabs: groupTabs } = await getAgentGroupTabsInWindow();
+        const remaining = groupTabs.filter((t) => t.id !== tabId);
+        const nextWorkingId = selectFallbackGroupTabId(buildTabPoolCandidates(remaining), null);
+        await setWorkingTabId(nextWorkingId);
+      }
+    } catch {
+      // ignora durante shutdown
+    }
+  })();
 }
 
 function recordTabUsage(
@@ -295,11 +469,402 @@ async function ensureAgentTabGroup(tabId: number): Promise<number | null> {
       title: AGENT_TAB_GROUP_TITLE,
       color: 'blue'
     });
-    await updateSessionState({ tabGroupId: createdGroupId });
+    await markTabNonDiscardable(tabId);
+    const updated = await updateSessionState({ tabGroupId: createdGroupId });
+    notifySidePanel('SESSION_UPDATED', updated);
     return createdGroupId;
   } catch {
     return null;
   }
+}
+
+async function probeTabLocalState(tabId: number): Promise<PageStateProbe | null> {
+  try {
+    return await sendToTab<PageStateProbe>(tabId, { type: 'PROBE_PAGE_STATE' }, 2500);
+  } catch {
+    return null;
+  }
+}
+
+async function openOrReuseGroupTab(params: {
+  url: string;
+  active: boolean;
+  windowId?: number;
+  forceReuse?: boolean;
+  excludeWorkingTab?: boolean;
+}): Promise<{
+  tab: chrome.tabs.Tab;
+  reused?: boolean;
+  recycledFromTabId?: number;
+  agentGroupId: number | null;
+}> {
+  const { url, active, forceReuse = false, excludeWorkingTab = false } = params;
+  const session = await getSessionState();
+  let windowId = params.windowId;
+  if (windowId === undefined) {
+    const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    windowId = activeTab?.windowId;
+  }
+
+  const existingGroupId = windowId !== undefined ? await findExistingAgentGroupId(windowId) : null;
+  if (existingGroupId !== null) {
+    if (windowId !== undefined) {
+      await consolidateDuplicateAgentGroups(windowId, existingGroupId);
+    }
+    const groupTabs = await chrome.tabs.query({ groupId: existingGroupId });
+    const candidates = buildTabPoolCandidates(groupTabs);
+    const excludeTabIds = excludeWorkingTab && session.workingTabId !== null ? [session.workingTabId] : [];
+    const reusePlan = pickWorkerTabForReuse(candidates, { forceReuse, excludeTabIds });
+
+    if (reusePlan) {
+      if (reusePlan.shouldRecycle) {
+        const fresh = await chrome.tabs.create({ url, active, windowId });
+        if (fresh.id !== undefined) {
+          const gid = await ensureAgentTabGroup(fresh.id);
+          await markTabNonDiscardable(fresh.id);
+          recordTabUsage(fresh.id, { markOwned: true, resetNav: true });
+          if (url !== 'about:blank') await waitForTabLoad(fresh.id);
+          const refreshed = await assertSafeRedirectDestination(fresh.id, 'remove');
+          await closeTabsSafely([reusePlan.tab.id]);
+          return { tab: refreshed, recycledFromTabId: reusePlan.tab.id, agentGroupId: gid };
+        }
+        return { tab: fresh, agentGroupId: existingGroupId };
+      }
+
+      await chrome.tabs.update(reusePlan.tab.id, { url, active });
+      await markTabNonDiscardable(reusePlan.tab.id);
+      recordTabUsage(reusePlan.tab.id, { incrementNav: true, markOwned: reusePlan.tab.agentOwned });
+      if (url !== 'about:blank') await waitForTabLoad(reusePlan.tab.id);
+      const refreshed = await assertSafeRedirectDestination(reusePlan.tab.id, 'back');
+      return { tab: refreshed, reused: true, agentGroupId: existingGroupId };
+    }
+  }
+
+  const created = await chrome.tabs.create({ url, active, windowId });
+  if (created.id !== undefined) {
+    const gid = await ensureAgentTabGroup(created.id);
+    await markTabNonDiscardable(created.id);
+    recordTabUsage(created.id, { markOwned: true, resetNav: url !== 'about:blank' });
+    if (url !== 'about:blank') {
+      await waitForTabLoad(created.id);
+    }
+    const refreshed = await assertSafeRedirectDestination(created.id, 'remove');
+    return { tab: refreshed, agentGroupId: gid };
+  }
+  return { tab: created, agentGroupId: existingGroupId };
+}
+
+export interface AcquiredTabResult {
+  tab: chrome.tabs.Tab;
+  strategy: TabAcquisitionStrategy;
+  reason: string;
+  clonedFromTabId?: number;
+  agentGroupId: number | null;
+}
+
+export async function acquireTabIntoAgentGroup(
+  sourceTabId: number,
+  options: { forceStrategy?: 'clone' | 'adopt'; active?: boolean } = {}
+): Promise<AcquiredTabResult> {
+  const sourceTab = await chrome.tabs.get(sourceTabId);
+  const { inGroup, agentGroupId } = await isTabInAgentGroup(sourceTab);
+
+  if (inGroup && sourceTab.id !== undefined) {
+    await markTabNonDiscardable(sourceTab.id);
+    await setWorkingTabId(sourceTab.id);
+    recordTabUsage(sourceTab.id);
+    return {
+      tab: sourceTab,
+      strategy: 'already_in_group',
+      reason: 'Aba ja pertence ao grupo HubAgy.',
+      agentGroupId
+    };
+  }
+
+  // Se ja existe clone vivo dessa mesma URL dentro do grupo HubAgy, reaproveita sem duplicar.
+  if (options.forceStrategy !== 'adopt') {
+    const existingClone = await resolveMappedCloneTab(sourceTabId);
+    if (existingClone?.id !== undefined) {
+      await setWorkingTabId(existingClone.id);
+      recordTabUsage(existingClone.id);
+      const cloneGroup = await isTabInAgentGroup(existingClone);
+      return {
+        tab: existingClone,
+        strategy: 'already_in_group',
+        reason: 'Reutilizando aba clonada existente no grupo HubAgy para a mesma URL.',
+        clonedFromTabId: sourceTabId,
+        agentGroupId: cloneGroup.agentGroupId
+      };
+    }
+  }
+
+  const rawUrl = String(sourceTab.url || '').trim();
+  const check = validateSafeWebUrl(rawUrl);
+  if (!check.allowed) {
+    throw new Error(check.reason || 'Aba atual nao pode ser trazida para o grupo HubAgy.');
+  }
+
+  const { hostname } = parseUrlTarget(rawUrl);
+  const probe = options.forceStrategy ? null : await probeTabLocalState(sourceTabId);
+  const decision = decideTabAcquisitionStrategy({
+    inAgentGroup: false,
+    hostname,
+    probe,
+    audible: Boolean(sourceTab.audible),
+    forceStrategy: options.forceStrategy
+  });
+
+  if (decision.strategy === 'adopt') {
+    const gid = await ensureAgentTabGroup(sourceTabId);
+    await markTabNonDiscardable(sourceTabId);
+    recordTabUsage(sourceTabId, { markOwned: false });
+    await setWorkingTabId(sourceTabId);
+    const refreshed = await chrome.tabs.get(sourceTabId);
+    return {
+      tab: refreshed,
+      strategy: 'adopt',
+      reason: decision.reason,
+      agentGroupId: gid
+    };
+  }
+
+  const opened = await openOrReuseGroupTab({
+    url: rawUrl,
+    active: options.active === true,
+    windowId: sourceTab.windowId,
+    excludeWorkingTab: false
+  });
+  if (opened.tab.id !== undefined) {
+    clonedTabRedirectMap.set(sourceTabId, {
+      targetTabId: opened.tab.id,
+      sourceUrl: rawUrl,
+      createdAt: Date.now()
+    });
+    await setWorkingTabId(opened.tab.id);
+  }
+  return {
+    tab: opened.tab,
+    strategy: 'clone',
+    reason: decision.reason,
+    clonedFromTabId: sourceTabId,
+    agentGroupId: opened.agentGroupId
+  };
+}
+
+export interface AgentGroupStatus {
+  agentGroupId: number | null;
+  workingTabId: number | null;
+  activeTab: {
+    id?: number;
+    title: string;
+    url: string;
+    inAgentGroup: boolean;
+    shareable: boolean;
+  } | null;
+  groupTabs: Array<{
+    id: number;
+    title: string;
+    url: string;
+    active: boolean;
+    isWorking: boolean;
+    agentOwned: boolean;
+  }>;
+}
+
+export async function getAgentGroupStatus(): Promise<AgentGroupStatus> {
+  const settings = await getSettings();
+  const session = await getSessionState();
+  const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const { agentGroupId, tabs: groupTabs } = await getAgentGroupTabsInWindow(activeTab?.windowId);
+
+  const isShareable = (url?: string): boolean => {
+    if (!url) return false;
+    const { protocol, hostname } = parseUrlTarget(url);
+    if (!protocol || !/^https?:$/i.test(protocol)) return false;
+    if (PROTECTED_PROTOCOLS.includes(protocol)) return false;
+    if (hostname && isHardBlockedHost(hostname)) return false;
+    return !settings.policy.rules.some(
+      (r) => r.action === 'block' && matchDomainPattern(hostname, r.pattern)
+    );
+  };
+
+  let resolvedWorkingId = session.workingTabId;
+  if (resolvedWorkingId !== null && !groupTabs.some((t) => t.id === resolvedWorkingId)) {
+    resolvedWorkingId = selectFallbackGroupTabId(buildTabPoolCandidates(groupTabs), null);
+    await setWorkingTabId(resolvedWorkingId);
+  }
+
+  const activeInGroup = Boolean(
+    activeTab && agentGroupId !== null && activeTab.groupId !== undefined && activeTab.groupId === agentGroupId
+  );
+
+  return {
+    agentGroupId,
+    workingTabId: resolvedWorkingId,
+    activeTab: activeTab
+      ? {
+          id: activeTab.id,
+          title: activeTab.title || activeTab.url || 'Aba atual',
+          url: activeTab.url || '',
+          inAgentGroup: activeInGroup,
+          shareable: isShareable(activeTab.url)
+        }
+      : null,
+    groupTabs: groupTabs
+      .filter((t): t is chrome.tabs.Tab & { id: number } => t.id !== undefined)
+      .map((t) => ({
+        id: t.id,
+        title: t.title || t.url || 'Aba sem titulo',
+        url: t.url || '',
+        active: Boolean(t.active),
+        isWorking: t.id === resolvedWorkingId,
+        agentOwned: tabUsageMap.get(t.id)?.agentOwned ?? true
+      }))
+  };
+}
+
+export async function prepareTurnTab(params: {
+  sourceTabId?: number;
+  promptText: string;
+  shareActiveTab: boolean;
+  forceStrategy?: 'clone' | 'adopt';
+}): Promise<{
+  mode: 'in_group' | 'cloned' | 'adopted' | 'external_task';
+  reason?: string;
+  clonedFromTabId?: number;
+  workingTab: { id: number; title: string; url: string } | null;
+  groupStatus: AgentGroupStatus;
+}> {
+  const { sourceTabId, promptText, shareActiveTab, forceStrategy } = params;
+
+  if (sourceTabId !== undefined) {
+    try {
+      const sourceTab = await chrome.tabs.get(sourceTabId);
+      const { inGroup } = await isTabInAgentGroup(sourceTab);
+      if (inGroup && sourceTab.id !== undefined) {
+        await setWorkingTabId(sourceTab.id);
+        recordTabUsage(sourceTab.id);
+        const groupStatus = await getAgentGroupStatus();
+        return {
+          mode: 'in_group',
+          workingTab: {
+            id: sourceTab.id,
+            title: sourceTab.title || sourceTab.url || '',
+            url: sourceTab.url || ''
+          },
+          groupStatus
+        };
+      }
+
+      if (shareActiveTab && sourceTab.url && validateSafeWebUrl(sourceTab.url).allowed) {
+        const targetsCurrent = Boolean(forceStrategy) || promptLikelyTargetsCurrentPage(promptText, sourceTab.url);
+        if (targetsCurrent) {
+          const acquired = await acquireTabIntoAgentGroup(sourceTabId, {
+            forceStrategy,
+            active: false
+          });
+          const groupStatus = await getAgentGroupStatus();
+          return {
+            mode:
+              acquired.strategy === 'clone'
+                ? 'cloned'
+                : acquired.strategy === 'adopt'
+                  ? 'adopted'
+                  : 'in_group',
+            reason: acquired.reason,
+            clonedFromTabId: acquired.clonedFromTabId,
+            workingTab:
+              acquired.tab.id !== undefined
+                ? {
+                    id: acquired.tab.id,
+                    title: acquired.tab.title || acquired.tab.url || '',
+                    url: acquired.tab.url || ''
+                  }
+                : null,
+            groupStatus
+          };
+        }
+      }
+    } catch {
+      // Se falhar ao inspecionar a aba de origem, segue como tarefa externa no grupo.
+    }
+  }
+
+  const groupStatus = await getAgentGroupStatus();
+  const existingWorking =
+    groupStatus.workingTabId !== null
+      ? groupStatus.groupTabs.find((t) => t.id === groupStatus.workingTabId) || null
+      : null;
+
+  return {
+    mode: 'external_task',
+    workingTab: existingWorking
+      ? { id: existingWorking.id, title: existingWorking.title, url: existingWorking.url }
+      : null,
+    groupStatus
+  };
+}
+
+export async function manageAgentGroup(
+  action: 'ungroup' | 'close_agent_tabs'
+): Promise<{ closedCount: number; ungroupedCount: number; groupStatus: AgentGroupStatus }> {
+  const { tabs: groupTabs } = await getAgentGroupTabsInWindow();
+  let closedCount = 0;
+  let ungroupedCount = 0;
+
+  if (action === 'close_agent_tabs') {
+    const ownedIds = groupTabs
+      .filter((t): t is chrome.tabs.Tab & { id: number } => t.id !== undefined && (tabUsageMap.get(t.id)?.agentOwned ?? true))
+      .map((t) => t.id);
+    const adoptedIds = groupTabs
+      .filter((t): t is chrome.tabs.Tab & { id: number } => t.id !== undefined && tabUsageMap.get(t.id)?.agentOwned === false)
+      .map((t) => t.id);
+
+    if (ownedIds.length > 0) {
+      const closed = await closeTabsSafely(ownedIds);
+      closedCount = closed.length;
+    }
+    if (adoptedIds.length > 0) {
+      try {
+        await chrome.tabs.ungroup(adoptedIds as [number, ...number[]]);
+        ungroupedCount = adoptedIds.length;
+      } catch {
+        // ignore
+      }
+    }
+  } else {
+    const allIds = groupTabs
+      .map((t) => t.id)
+      .filter((id): id is number => id !== undefined);
+    for (const id of allIds) {
+      await detachDebugger(id);
+    }
+    if (allIds.length > 0) {
+      try {
+        await chrome.tabs.ungroup(allIds as [number, ...number[]]);
+        ungroupedCount = allIds.length;
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  resetConversationTabBinding();
+  const next = await updateSessionState({ tabGroupId: null, workingTabId: null });
+  notifySidePanel('SESSION_UPDATED', next);
+  const groupStatus = await getAgentGroupStatus();
+  return { closedCount, ungroupedCount, groupStatus };
+}
+
+export async function pinWorkingTab(tabId: number): Promise<AgentGroupStatus> {
+  const tab = await chrome.tabs.get(tabId);
+  const { inGroup } = await isTabInAgentGroup(tab);
+  if (!inGroup) {
+    await ensureAgentTabGroup(tabId);
+  }
+  await setWorkingTabId(tabId);
+  recordTabUsage(tabId);
+  return await getAgentGroupStatus();
 }
 
 async function closeTabsSafely(tabIds: number[]): Promise<number[]> {
@@ -338,6 +903,10 @@ async function assertSafeRedirectDestination(
 async function requestApproval(approval: PendingApproval, tabId?: number): Promise<ApprovalDecision> {
   await updateSessionState({ pendingApproval: approval });
   notifySidePanel('PENDING_APPROVAL_UPDATED', approval);
+  // Puxa o foco para a aba apenas quando o usuario precisa aprovar manualmente uma acao.
+  if (tabId !== undefined || approval.url) {
+    void focusTabInBrowser(tabId, approval.url).catch(() => {});
+  }
   if (approval.source === 'cloud') {
     setActionWarningBadge(true);
     emitCloudNotice({
@@ -426,7 +995,7 @@ export async function executeTool(
         targetUrl = targetTab.url;
       }
     } else {
-      targetTab = await resolveTargetTab(requestedTabId);
+      targetTab = await resolveTargetTab(requestedTabId, toolName);
       if (!targetUrl) {
         targetUrl = targetTab.url;
       }
@@ -561,17 +1130,38 @@ export async function executeTool(
 
   try {
     let result: unknown;
+    let clonedFromTabId: number | undefined;
+
+    // Garante isolamento estrito no grupo HubAgy para ferramentas de leitura/interacao.
+    if (
+      targetTab?.id !== undefined &&
+      (toolName === 'read_page' ||
+        toolName === 'get_page_text' ||
+        toolName === 'screenshot' ||
+        toolName === 'computer' ||
+        toolName === 'form_input')
+    ) {
+      const { inGroup } = await isTabInAgentGroup(targetTab);
+      if (inGroup) {
+        await setWorkingTabId(targetTab.id);
+      } else {
+        const acquired = await acquireTabIntoAgentGroup(targetTab.id, { active: false });
+        targetTab = acquired.tab;
+        clonedFromTabId = acquired.clonedFromTabId;
+      }
+    }
 
     switch (toolName) {
       case 'tabs_context': {
         const currentWindowOnly = rawArgs.currentWindowOnly !== false;
         const includeAllTabs = rawArgs.includeAllTabs === true;
+        const session = await getSessionState();
         const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
         const targetWindowId = activeTab?.windowId;
         const resolvedAgentGroupId =
           targetWindowId !== undefined
             ? await findExistingAgentGroupId(targetWindowId)
-            : (await getSessionState()).tabGroupId;
+            : session.tabGroupId;
         const tabs = await chrome.tabs.query(currentWindowOnly ? { currentWindow: true } : {});
         const groups = await chrome.tabGroups.query(
           currentWindowOnly ? { windowId: chrome.windows.WINDOW_ID_CURRENT } : {}
@@ -599,14 +1189,23 @@ export async function executeTool(
 
         result = {
           agentGroupId: resolvedAgentGroupId,
-          tabs: visibleTabs.map((t) => ({
-            id: t.id,
-            title: t.title,
-            url: t.url,
-            active: t.active,
-            groupId: t.groupId,
-            group: t.groupId !== undefined && t.groupId >= 0 ? groupMap.get(t.groupId) || null : null
-          }))
+          workingTabId: session.workingTabId,
+          tabs: visibleTabs.map((t) => {
+            const groupTitle = t.groupId !== undefined && t.groupId >= 0 ? groupMap.get(t.groupId)?.title : '';
+            const inAgentGroup =
+              (resolvedAgentGroupId !== null && t.groupId === resolvedAgentGroupId) ||
+              groupTitle === AGENT_TAB_GROUP_TITLE;
+            return {
+              id: t.id,
+              title: t.title,
+              url: t.url,
+              active: t.active,
+              inAgentGroup,
+              isWorkingTab: t.id !== undefined && t.id === session.workingTabId,
+              groupId: t.groupId,
+              group: t.groupId !== undefined && t.groupId >= 0 ? groupMap.get(t.groupId) || null : null
+            };
+          })
         };
         break;
       }
@@ -621,79 +1220,43 @@ export async function executeTool(
           rawUrl === 'about:blank' || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawUrl)
             ? rawUrl
             : `https://${rawUrl}`;
-        const active = rawArgs.active !== false;
+        // Silencioso em segundo plano por padrao: so puxa foco se explicitamente active: true.
+        const active = rawArgs.active === true;
         const shouldGroup = rawArgs.group !== false;
         const forceReuse = rawArgs.reuse === true;
 
         if (shouldGroup) {
-          const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-          const windowId = activeTab?.windowId;
-          const existingGroupId = windowId !== undefined ? await findExistingAgentGroupId(windowId) : null;
-
-          if (existingGroupId !== null) {
-            if (windowId !== undefined) {
-              await consolidateDuplicateAgentGroups(windowId, existingGroupId);
-            }
-            const groupTabs = await chrome.tabs.query({ groupId: existingGroupId });
-            const candidates: TabPoolCandidate[] = groupTabs
-              .filter((t): t is chrome.tabs.Tab & { id: number } => t.id !== undefined)
-              .map((t) => {
-                const stats = tabUsageMap.get(t.id);
-                return {
-                  id: t.id,
-                  active: Boolean(t.active),
-                  lastUsedAt: stats?.lastUsedAt || 0,
-                  navCount: stats?.navCount || 0,
-                  agentOwned: stats?.agentOwned ?? true
-                };
-              });
-
-            const reusePlan = pickWorkerTabForReuse(candidates, { forceReuse });
-            if (reusePlan) {
-              if (reusePlan.shouldRecycle) {
-                const fresh = await chrome.tabs.create({ url, active, windowId });
-                if (fresh.id !== undefined) {
-                  await ensureAgentTabGroup(fresh.id);
-                  recordTabUsage(fresh.id, { markOwned: true, resetNav: true });
-                  if (url !== 'about:blank') await waitForTabLoad(fresh.id);
-                  const refreshed = await assertSafeRedirectDestination(fresh.id, 'remove');
-                  await closeTabsSafely([reusePlan.tab.id]);
-                  result = {
-                    id: refreshed.id,
-                    url: refreshed.url,
-                    title: refreshed.title,
-                    recycledFromTabId: reusePlan.tab.id
-                  };
-                } else {
-                  result = { id: fresh.id, url: fresh.url, title: fresh.title };
-                }
-                break;
-              }
-
-              await chrome.tabs.update(reusePlan.tab.id, { url, active });
-              recordTabUsage(reusePlan.tab.id, { incrementNav: true, markOwned: reusePlan.tab.agentOwned });
-              if (url !== 'about:blank') await waitForTabLoad(reusePlan.tab.id);
-              const refreshed = await assertSafeRedirectDestination(reusePlan.tab.id, 'back');
-              result = {
-                id: refreshed.id,
-                url: refreshed.url,
-                title: refreshed.title,
-                reused: true
-              };
-              break;
-            }
+          const opened = await openOrReuseGroupTab({
+            url,
+            active,
+            forceReuse,
+            excludeWorkingTab: !forceReuse
+          });
+          if (opened.tab.id !== undefined) {
+            await setWorkingTabId(opened.tab.id);
           }
+          result = {
+            id: opened.tab.id,
+            tabId: opened.tab.id,
+            url: opened.tab.url,
+            title: opened.tab.title,
+            inAgentGroup: true,
+            agentGroupId: opened.agentGroupId,
+            active: Boolean(opened.tab.active),
+            ...(opened.reused ? { reused: true } : {}),
+            ...(opened.recycledFromTabId !== undefined ? { recycledFromTabId: opened.recycledFromTabId } : {})
+          };
+          break;
         }
 
         const tab = await chrome.tabs.create({ url, active });
         if (tab.id !== undefined) {
-          if (shouldGroup) await ensureAgentTabGroup(tab.id);
           recordTabUsage(tab.id, { markOwned: true, resetNav: url !== 'about:blank' });
           if (url !== 'about:blank') {
             await waitForTabLoad(tab.id);
           }
           const refreshed = await assertSafeRedirectDestination(tab.id, 'remove');
-          result = { id: refreshed.id, url: refreshed.url, title: refreshed.title };
+          result = { id: refreshed.id, tabId: refreshed.id, url: refreshed.url, title: refreshed.title };
         } else {
           result = { id: tab.id, url: tab.url, title: tab.title };
         }
@@ -719,25 +1282,43 @@ export async function executeTool(
       }
 
       case 'navigate': {
-        const tab = targetTab!;
+        let tab = targetTab!;
         if (tab.id === undefined) throw new Error('Tab invalida.');
         const action = typeof rawArgs.action === 'string' ? rawArgs.action : 'goto';
+        const { inGroup } = await isTabInAgentGroup(tab);
 
-        if (action === 'back') {
-          await chrome.tabs.goBack(tab.id);
-          recordTabUsage(tab.id);
-        } else if (action === 'forward') {
-          await chrome.tabs.goForward(tab.id);
-          recordTabUsage(tab.id);
-        } else if (action === 'reload') {
-          await chrome.tabs.reload(tab.id);
-          recordTabUsage(tab.id);
-        } else {
+        if (action === 'goto') {
           const rawUrl = String(rawArgs.url || '').trim();
           const check = validateSafeWebUrl(rawUrl);
           if (!check.allowed) throw new Error(check.reason || 'URL bloqueada.');
           const normalized = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+
+          // Se a aba alvo estiver fora do grupo HubAgy, nunca sobrescreve a aba do usuario:
+          // abre ou reutiliza uma aba silenciosa dentro do grupo HubAgy diretamente no destino.
+          if (!inGroup) {
+            const opened = await openOrReuseGroupTab({
+              url: normalized,
+              active: false,
+              windowId: tab.windowId,
+              excludeWorkingTab: false
+            });
+            if (opened.tab.id !== undefined) {
+              await setWorkingTabId(opened.tab.id);
+            }
+            result = {
+              id: opened.tab.id,
+              tabId: opened.tab.id,
+              url: opened.tab.url,
+              title: opened.tab.title,
+              inAgentGroup: true,
+              agentGroupId: opened.agentGroupId,
+              ...(opened.reused ? { reused: true } : {})
+            };
+            break;
+          }
+
           const stats = recordTabUsage(tab.id, { incrementNav: true });
+          await setWorkingTabId(tab.id);
 
           // Recicla aba operaria do agente periodicamente para evitar vazamento de memoria em rotinas de 24h.
           if (stats.agentOwned && !tab.pinned && stats.navCount >= RECYCLE_TAB_AFTER_NAVIGATIONS) {
@@ -748,14 +1329,17 @@ export async function executeTool(
             });
             if (fresh.id !== undefined) {
               await ensureAgentTabGroup(fresh.id);
+              await setWorkingTabId(fresh.id);
               recordTabUsage(fresh.id, { markOwned: true, resetNav: true });
               await waitForTabLoad(fresh.id);
               const refreshed = await assertSafeRedirectDestination(fresh.id, 'remove');
               await closeTabsSafely([tab.id]);
               result = {
                 id: refreshed.id,
+                tabId: refreshed.id,
                 url: refreshed.url,
                 title: refreshed.title,
+                inAgentGroup: true,
                 recycledFromTabId: tab.id
               };
               break;
@@ -763,11 +1347,36 @@ export async function executeTool(
           }
 
           await chrome.tabs.update(tab.id, { url: normalized });
+        } else {
+          if (!inGroup) {
+            const acquired = await acquireTabIntoAgentGroup(tab.id, { active: false });
+            tab = acquired.tab;
+            clonedFromTabId = acquired.clonedFromTabId;
+          }
+          if (tab.id === undefined) throw new Error('Tab invalida.');
+          await setWorkingTabId(tab.id);
+          if (action === 'back') {
+            await chrome.tabs.goBack(tab.id);
+            recordTabUsage(tab.id);
+          } else if (action === 'forward') {
+            await chrome.tabs.goForward(tab.id);
+            recordTabUsage(tab.id);
+          } else if (action === 'reload') {
+            await chrome.tabs.reload(tab.id);
+            recordTabUsage(tab.id);
+          }
         }
 
         await waitForTabLoad(tab.id);
         const updated = await assertSafeRedirectDestination(tab.id, 'back');
-        result = { id: updated.id, url: updated.url, title: updated.title };
+        result = {
+          id: updated.id,
+          tabId: updated.id,
+          url: updated.url,
+          title: updated.title,
+          inAgentGroup: true,
+          ...(clonedFromTabId !== undefined ? { clonedFromTabId } : {})
+        };
         break;
       }
 
@@ -775,13 +1384,19 @@ export async function executeTool(
         const tab = targetTab!;
         if (tab.id === undefined) throw new Error('Tab invalida.');
         recordTabUsage(tab.id);
-        result = await sendToTab(tab.id, {
+        const pageData = await sendToTab<Record<string, unknown>>(tab.id, {
           type: 'READ_PAGE',
           interactiveOnly: Boolean(rawArgs.interactiveOnly),
           inViewportOnly: Boolean(rawArgs.inViewportOnly),
           query: typeof rawArgs.query === 'string' ? rawArgs.query.trim() : undefined,
           maxElements: Number(rawArgs.maxElements || 220)
         });
+        result = {
+          ...(pageData && typeof pageData === 'object' ? pageData : { data: pageData }),
+          tabId: tab.id,
+          inAgentGroup: true,
+          ...(clonedFromTabId !== undefined ? { clonedFromTabId } : {})
+        };
         break;
       }
 
@@ -789,10 +1404,16 @@ export async function executeTool(
         const tab = targetTab!;
         if (tab.id === undefined) throw new Error('Tab invalida.');
         recordTabUsage(tab.id);
-        result = await sendToTab(tab.id, {
+        const textData = await sendToTab<Record<string, unknown>>(tab.id, {
           type: 'GET_PAGE_TEXT',
           maxChars: Number(rawArgs.maxChars || 15000)
         });
+        result = {
+          ...(textData && typeof textData === 'object' ? textData : { text: textData }),
+          tabId: tab.id,
+          inAgentGroup: true,
+          ...(clonedFromTabId !== undefined ? { clonedFromTabId } : {})
+        };
         break;
       }
 
@@ -813,6 +1434,8 @@ export async function executeTool(
           tabId: tab.id,
           url: tab.url,
           title: tab.title,
+          inAgentGroup: true,
+          ...(clonedFromTabId !== undefined ? { clonedFromTabId } : {}),
           mimeType: detectedMime,
           dataUrl
         };
@@ -830,7 +1453,7 @@ export async function executeTool(
         let y = typeof rawArgs.y === 'number' ? rawArgs.y : undefined;
 
         if (compAction === 'scroll' && !tab.active) {
-          result = await sendToTab(tab.id, {
+          const scrollRes = await sendToTab<Record<string, unknown>>(tab.id, {
             type: 'SCROLL_BY',
             deltaX,
             deltaY,
@@ -838,6 +1461,12 @@ export async function executeTool(
             x,
             y
           });
+          result = {
+            ...(scrollRes && typeof scrollRes === 'object' ? scrollRes : { ok: true }),
+            tabId: tab.id,
+            inAgentGroup: true,
+            ...(clonedFromTabId !== undefined ? { clonedFromTabId } : {})
+          };
           break;
         }
 
@@ -850,10 +1479,11 @@ export async function executeTool(
           y = center.y;
         }
 
-        chrome.tabs.sendMessage(tab.id, { type: 'SHOW_INDICATOR', label: `AGY: ${String(rawArgs.action)}` }).catch(() => {});
+        chrome.tabs.sendMessage(tab.id, { type: 'SHOW_INDICATOR', label: `HubAgy: ${String(rawArgs.action)}` }).catch(() => {});
         try {
+          let compRes: Record<string, unknown>;
           try {
-            result = await runComputerAction(tab.id, {
+            compRes = await runComputerAction(tab.id, {
               action: compAction,
               x,
               y,
@@ -865,7 +1495,7 @@ export async function executeTool(
           } catch (cdpErr) {
             const msg = cdpErr instanceof Error ? cdpErr.message : String(cdpErr);
             if (compAction === 'scroll' && msg.includes('CDP_TIMEOUT')) {
-              result = await sendToTab(tab.id, {
+              compRes = await sendToTab<Record<string, unknown>>(tab.id, {
                 type: 'SCROLL_BY',
                 deltaX,
                 deltaY,
@@ -877,6 +1507,12 @@ export async function executeTool(
               throw cdpErr;
             }
           }
+          result = {
+            ...(compRes && typeof compRes === 'object' ? compRes : { ok: true }),
+            tabId: tab.id,
+            inAgentGroup: true,
+            ...(clonedFromTabId !== undefined ? { clonedFromTabId } : {})
+          };
         } finally {
           chrome.tabs.sendMessage(tab.id, { type: 'HIDE_INDICATOR' }).catch(() => {});
         }
@@ -890,14 +1526,20 @@ export async function executeTool(
         const refId = String(rawArgs.refId || '').trim();
         if (!refId) throw new Error('Parametro "refId" obrigatorio para form_input.');
 
-        chrome.tabs.sendMessage(tab.id, { type: 'SHOW_INDICATOR', label: 'AGY: preenchendo campo' }).catch(() => {});
+        chrome.tabs.sendMessage(tab.id, { type: 'SHOW_INDICATOR', label: 'HubAgy: preenchendo campo' }).catch(() => {});
         try {
-          result = await sendToTab(tab.id, {
+          const formRes = await sendToTab<Record<string, unknown>>(tab.id, {
             type: 'FORM_INPUT',
             refId,
             value: rawArgs.value,
             submit: Boolean(rawArgs.submit)
           });
+          result = {
+            ...(formRes && typeof formRes === 'object' ? formRes : { ok: true }),
+            tabId: tab.id,
+            inAgentGroup: true,
+            ...(clonedFromTabId !== undefined ? { clonedFromTabId } : {})
+          };
         } finally {
           chrome.tabs.sendMessage(tab.id, { type: 'HIDE_INDICATOR' }).catch(() => {});
         }
