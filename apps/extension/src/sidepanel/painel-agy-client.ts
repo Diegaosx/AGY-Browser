@@ -1,4 +1,11 @@
-import type { PainelAgyConfig } from '@agy-browser/shared';
+import {
+  buildVisitedPagesMemoryBlock,
+  evaluateLoopProgress,
+  isMutatingToolAction,
+  summarizeCompactToolResult,
+  type AgentStepRecord,
+  type PainelAgyConfig
+} from '@agy-browser/shared';
 
 export interface PainelModel {
   id: string;
@@ -468,14 +475,13 @@ function buildPayloadMessages(history: ChatMessage[]): ChatMessage[] {
     }
   });
 
-  const keepFullSet = new Set(toolResultIndices.slice(-4));
+  const keepFullSet = new Set(toolResultIndices.slice(-8));
   return filtered.map((m, idx) => {
     const text = extractMessageText(m.content);
     if (m.role === 'user' && text.startsWith('<tool_result') && !keepFullSet.has(idx)) {
-      const firstLine = text.split('\n')[0] || '<tool_result>';
       return {
         role: m.role,
-        content: `${firstLine}\n[saida antiga omitida; use screenshot ou read_page se precisar rever a tela atual]\n</tool_result>`
+        content: summarizeCompactToolResult(text)
       };
     }
     // Envia apenas a imagem mais recente ao backend para nao duplicar payload em turnos seguintes.
@@ -615,6 +621,12 @@ export async function runPainelAgyAgentLoop(
   };
 
   let producedAssistantStep = false;
+  const stepRecords: AgentStepRecord[] = [];
+  let nudgesIssued = 0;
+  let lastObservedUrl = '';
+  let lastObservedTitle = '';
+  let loopAbortReason = '';
+
   try {
     for (let step = 0; step < maxSteps; step++) {
       if (callbacks.signal.aborted) {
@@ -674,17 +686,53 @@ export async function runPainelAgyAgentLoop(
       callbacks.onPhaseChange?.(`Executando ${call.tool}...`);
       callbacks.onToolStart(call.tool, call.args);
 
+      const actionArg = typeof call.args?.action === 'string' ? call.args.action : undefined;
+      const mutating = isMutatingToolAction(call.tool, call.args);
+      let stepOk = false;
+
       try {
         const result = await callbacks.executeTool(call.tool, call.args);
+        stepOk = true;
         const src = extractSourceFromResult(result);
         if (src) {
           sourcesMap.set(src.url, src);
+          lastObservedUrl = src.url;
+          lastObservedTitle = src.title;
+        } else if (call.tool === 'navigate' && typeof call.args?.url === 'string' && call.args.url) {
+          lastObservedUrl = call.args.url;
         }
         const obs = compactObservation(result, call.tool);
         const uiObs = compactObservationForUi(result, obs);
         callbacks.onToolResult(call.tool, true, uiObs);
 
-        const obsText = `<tool_result tool="${call.tool}" status="ok">\n<untrusted_page_data>\n${obs}\n</untrusted_page_data>\n</tool_result>`;
+        stepRecords.push({
+          step: step + 1,
+          tool: call.tool,
+          url: lastObservedUrl || undefined,
+          title: lastObservedTitle || undefined,
+          action: actionArg,
+          ok: true,
+          mutating
+        });
+
+        const loopEval = evaluateLoopProgress(stepRecords, nudgesIssued);
+        let loopNote = '';
+        if (loopEval.state === 'nudge') {
+          nudgesIssued++;
+          loopNote = `\n\n${loopEval.guidance}`;
+          callbacks.onStreamStatus?.({
+            step: 'loop_guard',
+            message: 'Ajustando estrategia para evitar repeticao na pagina...'
+          });
+        } else if (loopEval.state === 'abort') {
+          loopAbortReason = loopEval.reason;
+          callbacks.onStreamStatus?.({
+            step: 'loop_guard_abort',
+            message: 'Repeticao detectada sem progresso. Consolidando relatorio...'
+          });
+        }
+
+        const obsText = `<tool_result tool="${call.tool}" status="ok">\n<untrusted_page_data>\n${obs}\n</untrusted_page_data>\n</tool_result>${loopNote}`;
         const rawShot =
           call.tool === 'screenshot' &&
           result &&
@@ -706,9 +754,22 @@ export async function runPainelAgyAgentLoop(
         } else {
           history.push({ role: 'user', content: obsText });
         }
+
+        if (loopEval.state === 'abort') {
+          break;
+        }
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
         callbacks.onToolResult(call.tool, false, errMsg);
+        stepRecords.push({
+          step: step + 1,
+          tool: call.tool,
+          url: lastObservedUrl || undefined,
+          title: lastObservedTitle || undefined,
+          action: actionArg,
+          ok: stepOk,
+          mutating
+        });
         history.push({
           role: 'user',
           content: `<tool_result tool="${call.tool}" status="error">\n${errMsg}\n</tool_result>`
@@ -716,16 +777,63 @@ export async function runPainelAgyAgentLoop(
       }
     }
 
-    const limitMsg =
-      `### Limite de etapas atingido\n` +
-      `Executei **${toolsUsed.length} acoes** nesta rodada (${maxSteps} etapas), mas a tarefa na pagina ainda nao foi finalizada.\n\n` +
-      `- **Proximo passo:** clique em **Continuar tarefa** abaixo (ou envie \`continuar\`) para eu prosseguir exatamente do ponto atual.\n` +
-      `<suggestions>["Continuar tarefa","Descrever em que ponto parou"]</suggestions>`;
+    // Sintese obrigatoria antes de encerrar: evita pausas "mudas" ao bater limite de etapas ou loop.
+    const memorySummary = buildVisitedPagesMemoryBlock(stepRecords);
+    let finalSummary = '';
+    if (!callbacks.signal.aborted) {
+      callbacks.onPhaseChange?.('Consolidando resumo do que foi verificado...');
+      const reasonBanner = loopAbortReason
+        ? `A execucao automatica foi pausada pelo detector anti-loop (${loopAbortReason}).`
+        : `A execucao atingiu o limite desta rodada (${maxSteps} etapas) antes da conclusao total.`;
+      const synthesisPrompt =
+        `[INSTRUCAO INTERNA DE ENCERRAMENTO OBRIGATORIO]\n` +
+        `${reasonBanner}\n` +
+        `${memorySummary}\n\n` +
+        `NAO emita <tool_call> nesta resposta. Responda diretamente ao usuario em Portugues do Brasil, em Markdown limpo e sem emojis, com:\n` +
+        `1. **O que ja foi verificado ou alterado** (citando as paginas reais que voce inspecionou).\n` +
+        `2. **O que foi encontrado na pagina atual** (opcoes, botoes ou secoes visiveis relevantes ao pedido).\n` +
+        `3. **Por que a tarefa pausou e qual o proximo passo** (se o controle nao apareceu na tela ou se o usuario pode concluir/confirmar manualmente).`;
+      try {
+        const synthPayload: ChatMessage[] = [
+          ...buildPayloadMessages(history),
+          { role: 'user', content: synthesisPrompt }
+        ];
+        const rawSynth = await callPainelChatWithRetry(
+          config,
+          synthPayload,
+          callbacks,
+          resolvedConversationId || undefined,
+          handleServerConvId
+        );
+        const cleanedSynth = stripToolCall(rawSynth).trim();
+        if (cleanedSynth.length >= 20) {
+          finalSummary = cleanedSynth;
+          if (!/<suggestions>[\s\S]*?<\/suggestions>/i.test(finalSummary)) {
+            finalSummary += `\n\n<suggestions>["Continuar tarefa","Me oriente manualmente passo a passo"]</suggestions>`;
+          }
+        }
+      } catch {
+        // fallback informativo abaixo caso a sintese falhe
+      }
+    }
+
+    if (!finalSummary) {
+      const headerTitle = loopAbortReason ? 'Execucao pausada para evitar repeticao' : 'Limite de etapas atingido';
+      const reasonLine = loopAbortReason
+        ? `Detectei repeticao sem progresso apos **${toolsUsed.length} acoes**: ${loopAbortReason}`
+        : `Executei **${toolsUsed.length} acoes** nesta rodada (${maxSteps} etapas), mas a tarefa ainda nao foi finalizada.`;
+      const pagesDetails = memorySummary ? `\n\n${memorySummary.replace('[RESUMO DE EXECUCAO DESTA RODADA]', '### Resumo da rodada')}` : '';
+      finalSummary =
+        `### ${headerTitle}\n` +
+        `${reasonLine}${pagesDetails}\n\n` +
+        `- **Proximo passo:** voce pode clicar em **Continuar tarefa** ou pedir instrucoes manuais passo a passo.\n` +
+        `<suggestions>["Continuar tarefa","Me oriente manualmente passo a passo"]</suggestions>`;
+    }
 
     stripOldImagesInHistory();
-    history.push({ role: 'assistant', content: limitMsg });
+    history.push({ role: 'assistant', content: finalSummary });
     producedAssistantStep = true;
-    callbacks.onStepText(limitMsg, {
+    callbacks.onStepText(finalSummary, {
       conversationId: resolvedConversationId || undefined,
       modelId,
       modelLabel: getModelDisplayName(modelId),
@@ -733,7 +841,7 @@ export async function runPainelAgyAgentLoop(
       toolsUsed: [...toolsUsed],
       sources: Array.from(sourcesMap.values())
     });
-    return limitMsg;
+    return finalSummary;
   } catch (err) {
     stripOldImagesInHistory();
     if (!producedAssistantStep) {
