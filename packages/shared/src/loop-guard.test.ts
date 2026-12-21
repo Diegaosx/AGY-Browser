@@ -56,7 +56,7 @@ test('summarizeCompactToolResult keeps url, title, counts and controls instead o
   assert.match(summary, /Bot Fight Mode/);
 });
 
-test('evaluateLoopProgress nudges on repeated read-only exploration and aborts before burning 28 steps', () => {
+test('evaluateLoopProgress nudges on repeated read-only exploration and aborts before burning 50 steps', () => {
   const records: AgentStepRecord[] = [
     { step: 1, tool: 'read_page', url: 'https://dash.cloudflare.com/a', ok: true, mutating: false },
     { step: 2, tool: 'get_page_text', url: 'https://dash.cloudflare.com/a', ok: true, mutating: false },

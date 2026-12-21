@@ -578,7 +578,7 @@ export async function runPainelAgyAgentLoop(
   userPrompt: string,
   callbacks: AgentStepCallbacks,
   history: ChatMessage[] = [],
-  maxSteps = 28,
+  maxSteps = 50,
   initialImages: InitialImageAttachment[] = [],
   conversationId?: string
 ): Promise<string> {

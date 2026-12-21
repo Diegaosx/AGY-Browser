@@ -209,7 +209,7 @@ export function evaluateLoopProgress(
     }
   }
 
-  // Hard circuit-breaker: aborta o loop antes de queimar 28 etapas e exige sintese ao usuario.
+  // Hard circuit-breaker: aborta o loop antes de queimar 50 etapas e exige sintese ao usuario.
   if (
     consecutiveReadOnlySteps >= 10 ||
     maxUrlRevisitsWithoutMutation >= 3 ||

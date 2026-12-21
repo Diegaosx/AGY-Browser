@@ -1883,7 +1883,7 @@ async function handleSendPrompt(overrideText?: string): Promise<void> {
         }
       },
       conversationHistory,
-      28,
+      50,
       initialImages,
       activeConversationId
     );
